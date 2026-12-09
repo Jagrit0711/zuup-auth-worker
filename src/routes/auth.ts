@@ -59,7 +59,9 @@ function resolveGoogleRedirectUri(reqUrl: string): string {
 async function resolveAuthenticatedUser(
   c: Context<AppEnv>,
 ): Promise<{ id: string; email: string; name: string; user: Record<string, unknown> } | null> {
-  const { token } = extractBearerOrCookieToken(c);
+  const { token: headerOrCookieToken } = extractBearerOrCookieToken(c);
+  const queryToken = c.req.query('token') || null;
+  const token = headerOrCookieToken || queryToken;
   if (!token || !c.env.SUPABASE_URL || !c.env.SUPABASE_ANON_KEY) return null;
   try {
     const supabase = initSupabaseAnon(c.env);
@@ -330,9 +332,13 @@ authRoutes.get('/update-password', (c) => {
 });
 
 authRoutes.get('/account', async (c) => {
+  const queryToken = c.req.query('token');
   const authed = await resolveAuthenticatedUser(c);
   if (!authed) {
     return c.redirect(`/login?redirect_to=${encodeURIComponent(c.req.url)}`);
+  }
+  if (queryToken) {
+    await setSSOCookie(c, queryToken);
   }
 
   let passkeys: Array<{ id: string; label: string; alg: number; created_at: string; last_used_at: string | null }> = [];
