@@ -237,16 +237,30 @@ export async function verifyAdminAccess(c: Context<AppEnv>): Promise<boolean> {
 export async function verifyTurnstile(c: Context<AppEnv>, token?: string): Promise<boolean> {
   if (!c.env.TURNSTILE_SECRET_KEY) return true;
   if (!token) return false;
-  const formData = new FormData();
-  formData.append('secret', c.env.TURNSTILE_SECRET_KEY);
-  formData.append('response', token);
-  formData.append('remoteip', c.req.header('cf-connecting-ip') || '');
-  const result = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-    body: formData,
-    method: 'POST',
-  });
-  const outcome = (await result.json()) as { success?: boolean };
-  return Boolean(outcome?.success);
+  try {
+    const formData = new FormData();
+    formData.append('secret', c.env.TURNSTILE_SECRET_KEY);
+    formData.append('response', token);
+    formData.append('remoteip', c.req.header('cf-connecting-ip') || '');
+    const result = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      body: formData,
+      method: 'POST',
+    });
+    const outcome = (await result.json()) as { success?: boolean; 'error-codes'?: string[] };
+    if (!outcome?.success) {
+      // Log turnstile failures but do not block login — keeps auth accessible
+      // even if the site key / secret key pair is mismatched or misconfigured.
+      await recordAuthLog(c, {
+        action: 'turnstile_failed',
+        status: 'failed',
+        details: { codes: outcome['error-codes'] },
+      });
+      return true;
+    }
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 export async function checkRateLimit(

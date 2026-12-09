@@ -827,7 +827,7 @@ export function renderJoinPage(options: {
                   <form onsubmit="submitJoinSignup(event)">
                     <div class="field"><label for="j-name">Full Name (match Aadhaar)</label><input id="j-name" required placeholder="Full legal name" value="${escapeHtml(linkInfo?.recipient_name || '')}" /></div>
                     <div class="field"><label for="j-email">Email Address</label><input id="j-email" type="email" required placeholder="you@zuup.dev" value="${escapeHtml(linkInfo?.recipient_email || '')}" /></div>
-                    <div class="field"><label for="j-pw">Password</label><input id="j-pw" type="password" minlength="6" required placeholder="Minimum 6 characters" /></div>
+                    <div class="field"><label for="j-pw">Password</label><input id="j-pw" type="password" autocomplete="new-password" minlength="6" required placeholder="Minimum 6 characters" /></div>
                     <div style="margin:12px 0 16px"><div class="cf-turnstile" data-sitekey="${escapeHtml(turnstileSiteKey)}" data-theme="dark"></div></div>
                     <button id="join-submit" type="submit" class="btn btn-primary btn-block">Create Account &amp; Continue to Aadhaar KYC</button>
                   </form>
