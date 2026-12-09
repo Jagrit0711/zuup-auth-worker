@@ -322,6 +322,7 @@ async function handlePasskeyLogin() {
 
     const verifyRes = await fetch('/api/passkey/login/verify', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: assertion.id,
@@ -550,9 +551,10 @@ export function renderAccountPage(options: {
   user: { id: string; email: string; name: string };
   passkeys: Array<{ id: string; label: string; alg: number; created_at: string; last_used_at: string | null }>;
   kyc: Record<string, unknown> | null;
+  loginHistory?: Array<{ action: string; status: string; site?: string; ip?: string; created_at: string }>;
   turnstileSiteKey: string;
 }): string {
-  const { user, passkeys, kyc } = options;
+  const { user, passkeys, kyc, loginHistory = [] } = options;
   const body = `
 <section class="wrap" style="padding:40px 24px 72px;max-width:960px">
   <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:16px;margin-bottom:28px">
@@ -624,10 +626,74 @@ export function renderAccountPage(options: {
             </p>
             <button class="btn btn-primary btn-block" onclick="startDirectKyc()">Verify Aadhaar with DigiLocker</button>`
       }
+      ${
+        kyc
+          ? `<div style="margin-top:12px">
+              <button type="button" class="btn btn-secondary btn-block" style="border-color:rgba(239,68,68,0.4);color:#fca5a5" onclick="delinkAadhaar()">Delink Aadhaar KYC</button>
+            </div>`
+          : ''
+      }
       <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
         <span style="font-size:13px;color:var(--muted)">Password settings</span>
         <a href="/update-password" class="btn btn-secondary" style="padding:6px 12px;font-size:12px">Change Password</a>
       </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:24px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+      <h2 style="margin:0;font-size:17px">Last Logins &amp; Security Activity</h2>
+      <span class="mono" style="font-size:12px;color:var(--muted)">${loginHistory.length} recent</span>
+    </div>
+    ${
+      loginHistory.length === 0
+        ? '<div style="padding:14px;border:1px dashed var(--border);border-radius:6px;color:var(--muted);font-size:13px">No recent login activity recorded.</div>'
+        : `<div style="overflow-x:auto">
+            <table style="width:100%;border-collapse:collapse;font-size:13px">
+              <thead>
+                <tr style="border-bottom:1px solid var(--border);color:var(--muted);text-align:left">
+                  <th style="padding:8px 10px">Event</th>
+                  <th style="padding:8px 10px">Status</th>
+                  <th style="padding:8px 10px">Target</th>
+                  <th style="padding:8px 10px">Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${loginHistory
+                  .map(
+                    (l) => `<tr style="border-bottom:1px solid var(--border)">
+                      <td class="mono" style="padding:8px 10px">${escapeHtml(l.action)}</td>
+                      <td style="padding:8px 10px"><span style="color:${l.status === 'success' ? '#4ade80' : '#f87171'}">${escapeHtml(l.status)}</span></td>
+                      <td class="mono" style="padding:8px 10px;color:var(--muted)">${escapeHtml(l.site || 'auth.zuup.dev')}</td>
+                      <td class="mono" style="padding:8px 10px;color:var(--muted)">${escapeHtml(new Date(l.created_at).toLocaleString())}</td>
+                    </tr>`,
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`
+    }
+  </div>
+
+  <div class="grid-2" style="margin-top:24px">
+    <div class="card">
+      <h2 style="margin:0 0 8px;font-size:17px">Zuup Newsletter</h2>
+      <p style="margin:0 0 16px;color:var(--muted);font-size:13px">
+        Get product drops, hackathon invites, and engineering updates from Zuup directly in your inbox.
+      </p>
+      <a href="https://joinzuup.substack.com" target="_blank" rel="noopener" class="btn btn-primary btn-block">Subscribe on Substack</a>
+    </div>
+
+    <div class="card" style="border-color:rgba(239,68,68,0.28)">
+      <h2 style="margin:0 0 8px;font-size:17px">Privacy, Compliance &amp; Account</h2>
+      <p style="margin:0 0 14px;color:var(--muted);font-size:13px">
+        Export your personal data (DPDP / GDPR) or permanently delete your Zuup account and all linked credentials.
+      </p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+        <a href="/api/account/export" class="btn btn-secondary" style="font-size:12px">Download My Data (JSON)</a>
+        <a href="https://zuup.dev/privacy" target="_blank" rel="noopener" class="btn btn-secondary" style="font-size:12px">Privacy Policy</a>
+      </div>
+      <button type="button" class="btn btn-secondary btn-block" style="border-color:rgba(239,68,68,0.5);color:#f87171" onclick="deleteAccount()">Delete My Account</button>
     </div>
   </div>
 </section>
@@ -638,6 +704,29 @@ function accMsg(msg, ok) {
   el.style.display = 'block';
   el.className = 'alert ' + (ok ? 'alert-ok' : 'alert-err');
   el.textContent = msg;
+}
+async function delinkAadhaar() {
+  if (!confirm('Delink your Aadhaar KYC verification from this account?')) return;
+  try {
+    const res = await fetch('/api/kyc/delink', { method: 'POST', credentials: 'same-origin' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not delink Aadhaar');
+    accMsg('Aadhaar KYC delinked.', true);
+    setTimeout(() => location.reload(), 600);
+  } catch (err) {
+    accMsg(err.message || 'Could not delink Aadhaar', false);
+  }
+}
+async function deleteAccount() {
+  if (!confirm('Permanently delete your Zuup account, passkeys, and KYC data? This cannot be undone.')) return;
+  try {
+    const res = await fetch('/api/account/delete', { method: 'POST', credentials: 'same-origin' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not delete account');
+    window.location.href = 'https://zuup.dev';
+  } catch (err) {
+    accMsg(err.message || 'Could not delete account', false);
+  }
 }
 async function enrollPasskey() {
   if (!window.PublicKeyCredential) {

@@ -337,6 +337,7 @@ authRoutes.get('/account', async (c) => {
 
   let passkeys: Array<{ id: string; label: string; alg: number; created_at: string; last_used_at: string | null }> = [];
   let kycRecord: Record<string, unknown> | null = null;
+  let loginHistory: Array<{ action: string; status: string; site?: string; ip?: string; created_at: string }> = [];
 
   if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
     const admin = initSupabaseAdmin(c.env);
@@ -360,6 +361,17 @@ authRoutes.get('/account', async (c) => {
     } catch {
       // Optional table query guard
     }
+    try {
+      const { data: logs } = await admin
+        .from('auth_logs')
+        .select('action, status, site, ip, created_at')
+        .eq('user_id', authed.id)
+        .order('created_at', { ascending: false })
+        .limit(10);
+      if (logs) loginHistory = logs as typeof loginHistory;
+    } catch {
+      // Optional table query guard
+    }
   }
 
   c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -368,6 +380,7 @@ authRoutes.get('/account', async (c) => {
       user: authed,
       passkeys,
       kyc: kycRecord,
+      loginHistory,
       turnstileSiteKey: getSiteKey(c.env),
     }),
   );
@@ -971,7 +984,7 @@ authRoutes.post('/api/passkey/login/verify', async (c) => {
       body.code_challenge,
       body.code_challenge_method,
     );
-    return c.json({ success: true, ...responseData });
+    return c.json({ success: true, redirect_to: responseData.redirect_to || '/account', ...responseData });
   } catch (err: unknown) {
     return c.json({ error: err instanceof Error ? err.message : 'Passkey authentication failed' }, 401);
   }
@@ -1149,4 +1162,60 @@ authRoutes.get('/api/logout', (c) => {
   clearSSOCookies(c);
   const rawRedirect = c.req.query('redirect_to') || '';
   return c.redirect(safeRedirectUrl(rawRedirect, 'https://zuup.dev'));
+});
+
+authRoutes.post('/api/kyc/delink', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  if (!c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) return c.json({ error: 'Database not configured' }, 500);
+  const admin = initSupabaseAdmin(c.env);
+  const { error } = await admin.from('kyc_verifications').delete().eq('user_id', authed.id);
+  if (error) return c.json({ error: error.message }, 400);
+  await recordAuthLog(c, { action: 'kyc_delink', status: 'success', email: authed.email, user_id: authed.id });
+  return c.json({ success: true });
+});
+
+authRoutes.post('/api/account/password', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const { password } = (await c.req.json()) as { password?: string };
+  if (!password || password.length < 6) return c.json({ error: 'Password must be at least 6 characters' }, 400);
+  const admin = initSupabaseAdmin(c.env);
+  const { error } = await admin.auth.admin.updateUserById(authed.id, { password });
+  if (error) return c.json({ error: error.message }, 400);
+  await recordAuthLog(c, { action: 'password_change', status: 'success', email: authed.email, user_id: authed.id });
+  return c.json({ success: true });
+});
+
+authRoutes.get('/api/account/export', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const admin = initSupabaseAdmin(c.env);
+  const [{ data: passkeys }, { data: kyc }, { data: logs }] = await Promise.all([
+    admin.from('user_passkeys').select('id, label, alg, created_at, last_used_at').eq('user_id', authed.id),
+    admin.from('kyc_verifications').select('verified_name, masked_aadhaar, dob, gender, verified_at, provider').eq('user_id', authed.id).maybeSingle(),
+    admin.from('auth_logs').select('action, status, site, ip, created_at').eq('user_id', authed.id).order('created_at', { ascending: false }).limit(50),
+  ]);
+  c.header('Content-Disposition', 'attachment; filename="zuup-account-data.json"');
+  return c.json({
+    exported_at: new Date().toISOString(),
+    user: { id: authed.id, email: authed.email, name: authed.name, created_at: authed.user?.created_at },
+    kyc: kyc || null,
+    passkeys: passkeys || [],
+    recent_activity: logs || [],
+  });
+});
+
+authRoutes.post('/api/account/delete', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  if (!c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) return c.json({ error: 'Database not configured' }, 500);
+  const admin = initSupabaseAdmin(c.env);
+  await admin.from('user_passkeys').delete().eq('user_id', authed.id);
+  await admin.from('kyc_verifications').delete().eq('user_id', authed.id);
+  await recordAuthLog(c, { action: 'account_delete', status: 'success', email: authed.email, user_id: authed.id });
+  const { error } = await admin.auth.admin.deleteUser(authed.id);
+  if (error) return c.json({ error: error.message }, 400);
+  clearSSOCookies(c);
+  return c.json({ success: true });
 });

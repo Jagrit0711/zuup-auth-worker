@@ -4,21 +4,23 @@ export const ZUUP_LOGO_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fi
 
 export const BASE_CSS = `
 :root {
-  --bg: #09090b;
-  --surface: #111114;
-  --surface-2: #18181d;
-  --border: rgba(255, 255, 255, 0.1);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --ink: #fafafa;
+  --bg: #050505;
+  --surface: #0d0d10;
+  --surface-2: #16161b;
+  --border: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --ink: #ffffff;
   --muted: #a1a1aa;
-  --accent: #10b981;
-  --accent-hover: #059669;
-  --accent-ink: #042f2e;
+  --accent: #FF3D7F;
+  --accent-hover: #e02868;
+  --accent-ink: #ffffff;
   --danger: #ef4444;
   --amber: #f59e0b;
-  --radius-card: 8px;
-  --radius-ctrl: 6px;
-  --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --success: #22c55e;
+  --radius-card: 10px;
+  --radius-ctrl: 7px;
+  --sans: 'Inter', ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --accent-font: 'Caveat', cursive;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -49,8 +51,8 @@ code, pre, .mono { font-family: var(--mono); }
 }
 .brand-mark {
   width: 32px; height: 32px; border-radius: var(--radius-ctrl);
-  background: rgba(16, 185, 129, 0.12); color: var(--accent);
-  border: 1px solid rgba(16, 185, 129, 0.3);
+  background: rgba(255, 61, 127, 0.14); color: var(--accent);
+  border: 1px solid rgba(255, 61, 127, 0.35);
   display: inline-flex; align-items: center; justify-content: center;
 }
 .nav-links { display: flex; align-items: center; gap: 20px; font-size: 14px; color: var(--muted); }
