@@ -136,6 +136,11 @@ export function zuupCookieDomain(c: Context<AppEnv>): string | undefined {
 export async function setSSOCookie(c: Context<AppEnv>, token: string): Promise<void> {
   const isHttps = new URL(c.req.url).protocol === 'https:';
   const domain = zuupCookieDomain(c);
+  if (domain) {
+    // Clear any legacy host-scoped cookie (e.g. auth.zuup.dev) so it doesn't shadow .zuup.dev
+    deleteCookie(c, '__Secure-zuup_session', { path: '/', secure: isHttps });
+    deleteCookie(c, '__Secure-zuup_fingerprint', { path: '/', secure: isHttps });
+  }
   setCookie(c, '__Secure-zuup_session', token, {
     path: '/',
     domain,
