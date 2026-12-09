@@ -1,0 +1,363 @@
+import type { Context } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { createClient } from '@supabase/supabase-js';
+import { importJWK, jwtVerify, SignJWT, type JWTPayload } from 'jose';
+import type { AppEnv, AuthLogEntry, Env } from '../types';
+
+export const TABLE_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const SLUG_RE = /^[a-zA-Z0-9._:-]{1,96}$/;
+
+export function escapeHtml(str: unknown): string {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i += 1) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
+export function isAllowedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'zuup.dev' ||
+    host.endsWith('.zuup.dev') ||
+    host.endsWith('.pages.dev') ||
+    host.endsWith('.workers.dev') ||
+    host === 'localhost' ||
+    host === '127.0.0.1'
+  );
+}
+
+export function isAllowedOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return isAllowedHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedRedirectUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return isAllowedHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function safeRedirectUrl(raw: string | undefined | null, fallback = 'https://zuup.dev/dashboard'): string {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+    return trimmed;
+  }
+  if (isAllowedRedirectUrl(trimmed)) {
+    return trimmed;
+  }
+  return fallback;
+}
+
+export function getSiteKey(env: Env): string {
+  return env.TURNSTILE_SITE_KEY || '0x4AAAAAADpuIfvXpUHXndxC';
+}
+
+export async function resolveJwtKey(secret: string): Promise<Uint8Array | CryptoKey> {
+  if (secret.trim().startsWith('{')) {
+    const jwkData = JSON.parse(secret);
+    const jwk = jwkData.keys ? jwkData.keys[0] : jwkData;
+    return (await importJWK(jwk, jwk.alg || 'HS256')) as CryptoKey;
+  }
+  return new TextEncoder().encode(secret);
+}
+
+export async function verifyJwtWithEnv(env: Env, token: string): Promise<JWTPayload | null> {
+  if (!token || !env.SUPABASE_JWT_SECRET) return null;
+  try {
+    const secretKey = await resolveJwtKey(env.SUPABASE_JWT_SECRET);
+    const { payload } = await jwtVerify(token, secretKey);
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export async function signJwtHs256(
+  payload: Record<string, unknown>,
+  secret: string,
+  expiresInSeconds = 3600,
+): Promise<string> {
+  const key = new TextEncoder().encode(secret);
+  const now = Math.floor(Date.now() / 1000);
+  return await new SignJWT(payload)
+    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setIssuedAt(now)
+    .setExpirationTime(now + expiresInSeconds)
+    .sign(key);
+}
+
+export async function generateFingerprint(c: Context<AppEnv>): Promise<string> {
+  const ip = c.req.header('cf-connecting-ip') || 'unknown';
+  const ua = c.req.header('user-agent') || 'unknown';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip + ua));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function setSSOCookie(c: Context<AppEnv>, token: string): Promise<void> {
+  const isHttps = new URL(c.req.url).protocol === 'https:';
+  setCookie(c, '__Secure-zuup_session', token, {
+    path: '/',
+    secure: isHttps,
+    httpOnly: true,
+    sameSite: isHttps ? 'None' : 'Lax',
+    maxAge: 60 * 60 * 24 * 365,
+  });
+  const fingerprint = await generateFingerprint(c);
+  setCookie(c, '__Secure-zuup_fingerprint', fingerprint, {
+    path: '/',
+    secure: isHttps,
+    httpOnly: true,
+    sameSite: isHttps ? 'None' : 'Lax',
+    maxAge: 60 * 60 * 24 * 365,
+  });
+}
+
+export function clearSSOCookies(c: Context<AppEnv>): void {
+  const isHttps = new URL(c.req.url).protocol === 'https:';
+  deleteCookie(c, '__Secure-zuup_session', { path: '/', secure: isHttps });
+  deleteCookie(c, '__Secure-zuup_fingerprint', { path: '/', secure: isHttps });
+}
+
+export function extractBearerOrCookieToken(c: Context<AppEnv>): {
+  token: string | null;
+  fromHeader: boolean;
+} {
+  const authHeader = c.req.header('Authorization');
+  if (authHeader && /^Bearer\s+/i.test(authHeader)) {
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    if (token) return { token, fromHeader: true };
+  }
+  const cookieToken = getCookie(c, '__Secure-zuup_session') || null;
+  return { token: cookieToken, fromHeader: false };
+}
+
+export function isAdminUser(env: Env, user: { email?: string | null; app_metadata?: Record<string, unknown> } | null | undefined): boolean {
+  if (!user) return false;
+  const email = (user.email || '').trim().toLowerCase();
+  const extraAdmins = (env.ADMIN_EMAIL || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  const isOwnerEmail = email === 'jagrit@zuup.dev' || extraAdmins.includes(email);
+  const role = typeof user.app_metadata?.role === 'string' ? user.app_metadata.role : '';
+  return isOwnerEmail || role === 'admin' || role === 'superadmin';
+}
+
+function matchesAnyConfiguredSecret(candidate: string | undefined, env: Env): boolean {
+  if (!candidate) return false;
+  const secrets = [env.ADMIN_SECRET, env.GATEWAY_SECRET, env.SUPABASE_SERVICE_ROLE_KEY].filter(
+    (s): s is string => typeof s === 'string' && s.length > 0,
+  );
+  return secrets.some((secret) => constantTimeEqual(candidate, secret));
+}
+
+export async function verifyAdminAccess(c: Context<AppEnv>): Promise<boolean> {
+  const adminSecretHeader = c.req.header('x-admin-secret') || c.req.header('x-zuup-admin-secret');
+  const apiKeyHeader = c.req.header('apikey');
+  const querySecret = c.req.query('admin_secret') || c.req.query('secret');
+  const bearerToken = c.req.header('Authorization')?.replace(/^Bearer\s+/i, '').trim();
+  const queryToken = c.req.query('token');
+  const sessionCookie = getCookie(c, '__Secure-zuup_session');
+
+  if (
+    matchesAnyConfiguredSecret(adminSecretHeader, c.env) ||
+    matchesAnyConfiguredSecret(querySecret, c.env) ||
+    matchesAnyConfiguredSecret(apiKeyHeader, c.env) ||
+    matchesAnyConfiguredSecret(bearerToken, c.env)
+  ) {
+    return true;
+  }
+
+  const token = bearerToken || queryToken || sessionCookie;
+  if (!token || !c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return false;
+  }
+
+  try {
+    const supabaseAdmin = createClient(c.env.SUPABASE_URL, c.env.SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { persistSession: false },
+    });
+    const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(token);
+    if (authError || !authData?.user) return false;
+
+    if (isAdminUser(c.env, authData.user)) {
+      if (queryToken && !sessionCookie) {
+        await setSSOCookie(c, queryToken);
+      }
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyTurnstile(c: Context<AppEnv>, token?: string): Promise<boolean> {
+  if (!c.env.TURNSTILE_SECRET_KEY) return true;
+  if (!token) return false;
+  const formData = new FormData();
+  formData.append('secret', c.env.TURNSTILE_SECRET_KEY);
+  formData.append('response', token);
+  formData.append('remoteip', c.req.header('cf-connecting-ip') || '');
+  const result = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    body: formData,
+    method: 'POST',
+  });
+  const outcome = (await result.json()) as { success?: boolean };
+  return Boolean(outcome?.success);
+}
+
+export async function checkRateLimit(
+  c: Context<AppEnv>,
+  prefix = 'rl',
+  maxAttempts = 5,
+  windowSeconds = 900,
+): Promise<boolean> {
+  if (!c.env.RATE_LIMITER) return true;
+  const ip = c.req.header('cf-connecting-ip') || 'unknown';
+  const key = `${prefix}_${ip}`;
+  const attempts = await c.env.RATE_LIMITER.get(key);
+  const count = attempts ? parseInt(attempts, 10) : 0;
+  if (count >= maxAttempts) return false;
+  await c.env.RATE_LIMITER.put(key, String(count + 1), { expirationTtl: windowSeconds });
+  return true;
+}
+
+export async function resetRateLimit(c: Context<AppEnv>, prefix = 'rl'): Promise<void> {
+  if (!c.env.RATE_LIMITER) return;
+  const ip = c.req.header('cf-connecting-ip') || 'unknown';
+  await c.env.RATE_LIMITER.delete(`${prefix}_${ip}`);
+}
+
+export async function verifyRazorpaySignature(
+  orderId: string,
+  paymentId: string,
+  signature: string,
+  secret?: string,
+): Promise<boolean> {
+  if (!secret || !orderId || !paymentId || !signature) return false;
+  const body = `${orderId}|${paymentId}`;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body));
+  const expected = Array.from(new Uint8Array(sigBuf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return constantTimeEqual(expected, signature.toLowerCase());
+}
+
+export async function sha256Base64Url(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+export async function generatePKCE(): Promise<{ code_verifier: string; code_challenge: string }> {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
+  const randomValues = new Uint8Array(96);
+  crypto.getRandomValues(randomValues);
+  let verifier = '';
+  for (const val of randomValues) {
+    verifier += chars[val % chars.length];
+  }
+  const challenge = await sha256Base64Url(verifier);
+  return { code_verifier: verifier, code_challenge: challenge };
+}
+
+export async function recordAuthLog(c: Context<AppEnv>, entry: AuthLogEntry): Promise<void> {
+  const ip = c.req.header('cf-connecting-ip') || '127.0.0.1';
+  const country = c.req.header('cf-ipcountry') || 'IN';
+  let origin = entry.site || c.req.header('referer') || c.req.header('origin') || 'direct';
+  try {
+    origin = new URL(origin).origin;
+  } catch {
+    // Keep non-URL site string intact
+  }
+
+  const logItem = {
+    id: crypto.randomUUID(),
+    action: entry.action,
+    status: entry.status,
+    client_name: entry.client_id || origin,
+    app_origin: origin,
+    site: origin,
+    client_id: entry.client_id || null,
+    user_id: entry.user_id || null,
+    user_email: entry.email || null,
+    email: entry.email || null,
+    ip_address: ip,
+    ip,
+    country,
+    details: entry.details || {},
+    created_at: new Date().toISOString(),
+  };
+
+  if (c.env.ZUUP_OAUTH) {
+    try {
+      const existingLogsStr = await c.env.ZUUP_OAUTH.get('auth_recent_logs');
+      const existingLogs = existingLogsStr ? (JSON.parse(existingLogsStr) as unknown[]) : [];
+      existingLogs.unshift(logItem);
+      await c.env.ZUUP_OAUTH.put('auth_recent_logs', JSON.stringify(existingLogs.slice(0, 200)), {
+        expirationTtl: 86400 * 30,
+      });
+    } catch {
+      // Ignore transient KV write failures
+    }
+  }
+
+  if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const supabaseAdmin = createClient(c.env.SUPABASE_URL, c.env.SUPABASE_SERVICE_ROLE_KEY, {
+        auth: { persistSession: false },
+      });
+      await supabaseAdmin.from('auth_audit_logs').insert({
+        id: logItem.id,
+        client_name: logItem.client_name,
+        app_origin: logItem.app_origin,
+        action: logItem.action,
+        user_email: logItem.user_email,
+        ip_address: logItem.ip_address,
+        country: logItem.country,
+        status: logItem.status,
+        details: logItem.details,
+        created_at: logItem.created_at,
+      });
+    } catch {
+      // Ignore logging errors if table hasn't been migrated yet
+    }
+  }
+}

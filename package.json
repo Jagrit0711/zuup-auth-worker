@@ -4,7 +4,9 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "lint": "eslint src"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "esbuild test/worker.test.ts --bundle --platform=node --format=esm --outfile=.wrangler/test.mjs && node --test .wrangler/test.mjs && rm -f .wrangler/test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.43.4",

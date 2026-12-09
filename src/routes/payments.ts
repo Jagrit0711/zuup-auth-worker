@@ -1,0 +1,304 @@
+import { Hono } from 'hono';
+import type { AppEnv, Env } from '../types';
+import {
+  constantTimeEqual,
+  isAllowedRedirectUrl,
+  safeRedirectUrl,
+  verifyRazorpaySignature,
+} from '../lib/security';
+import { initSupabaseAdmin } from '../lib/supabase';
+import { renderPayPage } from '../ui/authPages';
+
+export const paymentsRoutes = new Hono<AppEnv>();
+
+interface PaymentSession {
+  orderId: string;
+  amount: number;
+  currency?: string;
+  status: string;
+  redirect_url: string;
+  site_name: string;
+  notes?: Record<string, unknown>;
+  webhook_path?: string;
+  webhook_body?: Record<string, unknown>;
+  razorpay_payment_id?: string;
+  customer_email?: string;
+  customer_name?: string;
+  customer_phone?: string;
+  user_email?: string;
+  client_name?: string;
+}
+
+async function fulfillPaymentSession(
+  env: Env,
+  sessionId: string,
+  session: PaymentSession,
+  paymentId: string,
+  orderId: string,
+): Promise<void> {
+  session.status = 'paid';
+  session.razorpay_payment_id = paymentId;
+
+  if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const supabaseAdmin = initSupabaseAdmin(env);
+      await supabaseAdmin.from('payments').upsert(
+        {
+          id: paymentId,
+          payment_id: paymentId,
+          order_id: orderId,
+          session_id: sessionId,
+          amount: session.amount ? session.amount / 100 : 0,
+          currency: session.currency || 'INR',
+          status: 'paid',
+          customer_email: session.customer_email || session.user_email || null,
+          customer_name: session.customer_name || null,
+          customer_phone: session.customer_phone || null,
+          client_name: session.client_name || session.site_name || 'Zuup',
+          metadata: session,
+          created_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' },
+      );
+    } catch {
+      // Non-fatal if schema isn't migrated yet
+    }
+  }
+
+  if (env.ZUUP_OAUTH) {
+    try {
+      const recentRaw = await env.ZUUP_OAUTH.get('recent_payments');
+      const recent = recentRaw ? (JSON.parse(recentRaw) as unknown[]) : [];
+      recent.unshift({
+        id: paymentId,
+        amount: session.amount ? session.amount / 100 : 0,
+        currency: session.currency || 'INR',
+        status: 'paid',
+        customer_email: session.customer_email || session.user_email || 'anonymous',
+        client_name: session.client_name || session.site_name || 'Zuup',
+        created_at: new Date().toISOString(),
+      });
+      await env.ZUUP_OAUTH.put('recent_payments', JSON.stringify(recent.slice(0, 100)), {
+        expirationTtl: 3600 * 24 * 30,
+      });
+    } catch {
+      // Ignore transient KV error
+    }
+  }
+
+  if (session.webhook_path && session.webhook_path.startsWith('/rest/v1/') && env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const webhookUrl = new URL(session.webhook_path, env.SUPABASE_URL);
+      if (webhookUrl.origin === new URL(env.SUPABASE_URL).origin) {
+        await fetch(webhookUrl.toString(), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+            apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+          },
+          body: JSON.stringify(session.webhook_body || {}),
+        });
+      }
+    } catch {
+      // Ignore webhook transport failure after persisting payment
+    }
+  }
+
+  if (env.ZUUP_OAUTH) {
+    await env.ZUUP_OAUTH.put(`paysession_${sessionId}`, JSON.stringify(session), {
+      expirationTtl: 3600 * 24 * 7,
+    });
+  }
+}
+
+paymentsRoutes.post('/api/payments/create-session', async (c) => {
+  const apikey = c.req.header('apikey') || '';
+  if (!c.env.GATEWAY_SECRET || !constantTimeEqual(apikey, c.env.GATEWAY_SECRET)) {
+    return c.json({ error: 'Unauthorized: Invalid Gateway Secret' }, 401);
+  }
+  if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV store missing' }, 500);
+
+  const body = (await c.req.json()) as {
+    amount?: number;
+    currency?: string;
+    notes?: Record<string, unknown>;
+    receipt?: string;
+    redirect_url?: string;
+    site_name?: string;
+    webhook_path?: string;
+    webhook_body?: Record<string, unknown>;
+  };
+
+  if (!body.amount || Number(body.amount) <= 0 || !body.redirect_url || !isAllowedRedirectUrl(body.redirect_url)) {
+    return c.json({ error: 'Valid positive amount and allowlisted redirect_url are required' }, 400);
+  }
+  if (!c.env.RAZORPAY_KEY_ID || !c.env.RAZORPAY_KEY_SECRET) {
+    return c.json({ error: 'Razorpay keys not configured on gateway' }, 500);
+  }
+
+  const authString = btoa(`${c.env.RAZORPAY_KEY_ID}:${c.env.RAZORPAY_KEY_SECRET}`);
+  const response = await fetch('https://api.razorpay.com/v1/orders', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Basic ${authString}`,
+    },
+    body: JSON.stringify({
+      amount: Math.round(Number(body.amount) * 100),
+      currency: body.currency || 'INR',
+      receipt: body.receipt || `rcpt_${Math.floor(Date.now() / 1000)}`,
+      notes: body.notes || {},
+    }),
+  });
+
+  if (!response.ok) {
+    const err = await response.json();
+    return c.json({ error: err }, response.status as 400);
+  }
+
+  const order = (await response.json()) as { id: string; amount: number; currency: string };
+  const sessionId = crypto.randomUUID();
+  await c.env.ZUUP_OAUTH.put(
+    `paysession_${sessionId}`,
+    JSON.stringify({
+      orderId: order.id,
+      amount: order.amount,
+      currency: order.currency || body.currency || 'INR',
+      status: 'pending',
+      redirect_url: body.redirect_url,
+      site_name: body.site_name || 'Zuup',
+      notes: body.notes || {},
+      webhook_path: body.webhook_path,
+      webhook_body: body.webhook_body,
+    }),
+    { expirationTtl: 3600 },
+  );
+
+  const sessionUrl = `${new URL(c.req.url).origin}/pay?session=${sessionId}`;
+  return c.json({ sessionId, sessionUrl, orderId: order.id });
+});
+
+paymentsRoutes.get('/pay', async (c) => {
+  const sessionId = c.req.query('session');
+  if (!sessionId) return c.html('<h1>Invalid Session</h1>', 400);
+  if (!c.env.ZUUP_OAUTH) return c.html('<h1>Gateway store unavailable</h1>', 500);
+
+  const sessionDataStr = await c.env.ZUUP_OAUTH.get(`paysession_${sessionId}`);
+  if (!sessionDataStr) return c.html('<h1>Session Expired or Not Found</h1>', 404);
+
+  const session = JSON.parse(sessionDataStr) as PaymentSession;
+  return c.html(
+    renderPayPage({
+      sessionId,
+      orderId: session.orderId,
+      amountPaise: session.amount,
+      currency: session.currency || 'INR',
+      siteName: session.site_name || 'Zuup',
+      razorpayKeyId: c.env.RAZORPAY_KEY_ID || '',
+      alreadyPaid: session.status === 'paid',
+    }),
+  );
+});
+
+paymentsRoutes.post('/api/payments/verify-redirect', async (c) => {
+  const body = await c.req.parseBody();
+  const session_id = c.req.query('session_id');
+  const razorpay_order_id = String(body.razorpay_order_id || '');
+  const razorpay_payment_id = String(body.razorpay_payment_id || '');
+  const razorpay_signature = String(body.razorpay_signature || '');
+  const rawError = body.error;
+  const error_code =
+    typeof rawError === 'object' && rawError !== null && 'code' in rawError
+      ? (rawError as Record<string, unknown>).code
+      : body['error[code]'];
+
+  if (!session_id) return c.html('<h1>Invalid Session ID</h1>', 400);
+  if (!c.env.ZUUP_OAUTH) return c.html('<h1>KV store missing</h1>', 500);
+
+  const sessionDataStr = await c.env.ZUUP_OAUTH.get(`paysession_${session_id}`);
+  if (!sessionDataStr) return c.html('<h1>Session expired or not found</h1>', 404);
+  const session = JSON.parse(sessionDataStr) as PaymentSession;
+  const safeBack = safeRedirectUrl(session.redirect_url, 'https://zuup.dev');
+
+  let status = 'failed';
+  if (!error_code && razorpay_signature) {
+    const isValid = await verifyRazorpaySignature(
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+      c.env.RAZORPAY_KEY_SECRET,
+    );
+    if (isValid) {
+      status = 'success';
+      await fulfillPaymentSession(c.env, session_id, session, razorpay_payment_id, razorpay_order_id);
+    }
+  }
+
+  const finalUrl = new URL(safeBack);
+  finalUrl.searchParams.set('payment_session', session_id);
+  finalUrl.searchParams.set('status', status);
+
+  return c.html(`<!DOCTYPE html>
+<html lang="en"><body>
+  <script>
+    const url = ${JSON.stringify(finalUrl.toString())};
+    const origin = new URL(${JSON.stringify(safeBack)}).origin;
+    try {
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage({ type: 'ZUUP_PAYMENT', status: ${JSON.stringify(status)}, url }, origin);
+        window.close();
+      }
+    } catch {}
+    window.location.href = url;
+  </script>
+  <p>Completing payment redirect...</p>
+</body></html>`);
+});
+
+paymentsRoutes.post('/api/payments/verify-session', async (c) => {
+  if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV store missing' }, 500);
+  const { session_id, razorpay_order_id, razorpay_payment_id, razorpay_signature } = (await c.req.json()) as {
+    session_id?: string;
+    razorpay_order_id?: string;
+    razorpay_payment_id?: string;
+    razorpay_signature?: string;
+  };
+
+  if (!session_id || !razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+    return c.json({ error: 'Missing payment signature details' }, 400);
+  }
+
+  const sessionDataStr = await c.env.ZUUP_OAUTH.get(`paysession_${session_id}`);
+  if (!sessionDataStr) return c.json({ error: 'Session expired or not found' }, 404);
+  const session = JSON.parse(sessionDataStr) as PaymentSession;
+
+  const isValid = await verifyRazorpaySignature(
+    razorpay_order_id,
+    razorpay_payment_id,
+    razorpay_signature,
+    c.env.RAZORPAY_KEY_SECRET,
+  );
+  if (!isValid) return c.json({ error: 'Invalid payment signature' }, 400);
+
+  await fulfillPaymentSession(c.env, session_id, session, razorpay_payment_id, razorpay_order_id);
+
+  const safeBack = safeRedirectUrl(session.redirect_url, 'https://zuup.dev');
+  const finalUrl = new URL(safeBack);
+  finalUrl.searchParams.set('payment_session', session_id);
+  finalUrl.searchParams.set('status', 'success');
+
+  return c.json({ success: true, redirect_url: finalUrl.toString() });
+});
+
+paymentsRoutes.get('/api/payments/session/:id', async (c) => {
+  const apikey = c.req.header('apikey') || '';
+  if (!c.env.GATEWAY_SECRET || !constantTimeEqual(apikey, c.env.GATEWAY_SECRET)) {
+    return c.json({ error: 'Unauthorized: Invalid Gateway Secret' }, 401);
+  }
+  if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV store missing' }, 500);
+
+  const sessionDataStr = await c.env.ZUUP_OAUTH.get(`paysession_${c.req.param('id')}`);
+  if (!sessionDataStr) return c.json({ error: 'Session not found' }, 404);
+  return c.json(JSON.parse(sessionDataStr));
+});
