@@ -704,6 +704,11 @@ function controlPlane() {
     },
     async api(path, opts = {}) {
       const res = await fetch(path, { credentials: 'include', ...opts });
+      if (res.status === 401) {
+        this.notify('Session expired — please sign in again.', false);
+        window.location.href = 'https://auth.zuup.dev/login?redirect_to=' + encodeURIComponent(window.location.href);
+        throw new Error('Session expired');
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Request failed');
       return data;
