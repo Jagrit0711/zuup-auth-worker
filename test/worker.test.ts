@@ -7,6 +7,11 @@ import {
   sha256Base64Url,
   verifyRazorpaySignature,
 } from '../src/lib/security.ts';
+import {
+  b64uEncode,
+  coseKeyToSpki,
+  verifyPasskeyAssertion,
+} from '../src/lib/webauthn.ts';
 
 function createMemoryKv(): KVNamespace {
   const store = new Map<string, string>();
@@ -200,4 +205,123 @@ test('Razorpay HMAC-SHA256 verification rejects tampered signatures', async () =
 
   assert.equal(await verifyRazorpaySignature(orderId, paymentId, validSig, secret), true);
   assert.equal(await verifyRazorpaySignature(orderId, paymentId, '0'.repeat(64), secret), false);
+});
+
+test('Direct Google SSO, fallback routes, /join portal, and validate/people OAuth clients work', async () => {
+  const kv = createMemoryKv();
+  const env = {
+    ...createTestEnv(kv),
+    GOOGLE_CLIENT_ID: '1034061699643-test.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'google-test-secret',
+  };
+
+  // Direct Google OAuth uses auth.zuup.dev/auth/v1/callback rather than supabase.co authorize
+  const googleRes = await app.request('https://auth.zuup.dev/auth/google?client_id=validate&redirect_uri=https://validate.zuup.dev/callback', {}, env);
+  assert.equal(googleRes.status, 302);
+  const location = new URL(googleRes.headers.get('location') || '');
+  assert.equal(location.hostname, 'accounts.google.com');
+  assert.equal(location.searchParams.get('redirect_uri'), 'https://auth.zuup.dev/auth/v1/callback');
+  assert.ok((location.searchParams.get('state') || '').startsWith('zgoogle_'));
+
+  // /join renders Aadhaar onboarding cleanly and host join.zuup.dev routes into it
+  const joinRes = await app.request('https://auth.zuup.dev/join', {}, env);
+  assert.equal(joinRes.status, 200);
+  const joinHtml = await joinRes.text();
+  assert.ok(joinHtml.includes('MeriPehchaan'));
+
+  const joinHostRes = await app.request('https://join.zuup.dev/', {}, env);
+  assert.equal(joinHostRes.status, 302);
+  assert.equal(joinHostRes.headers.get('location'), 'https://auth.zuup.dev/join');
+
+  // Default fallback never points to 404 zuup.dev/dashboard
+  assert.equal(safeRedirectUrl(undefined), '/account');
+
+  // /login has Passkey button and forgot password page exists
+  const loginHtml = await (await app.request('https://auth.zuup.dev/login', {}, env)).text();
+  assert.ok(loginHtml.includes('Sign in with Passkey'));
+  const forgotHtml = await (await app.request('https://auth.zuup.dev/forgot-password', {}, env)).text();
+  assert.ok(forgotHtml.includes('/api/reset-password'));
+  const upHtml = await (await app.request('https://auth.zuup.dev/update-password', {}, env)).text();
+  assert.ok(upHtml.includes('token_hash'));
+
+  // Validate client can exchange code cleanly
+  await kv.put(
+    'authcode_zcode_validate_1',
+    JSON.stringify({
+      access_token: 'val-access-1',
+      refresh_token: 'val-refresh-1',
+      client_id: 'validate',
+      redirect_uri: 'https://validate.zuup.dev/callback',
+      user: { id: 'u-val', email: 'jagrit@zuup.dev' },
+    }),
+  );
+  const valRes = await app.request(
+    'https://auth.zuup.dev/api/oauth/token',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: 'validate',
+        code: 'zcode_validate_1',
+        redirect_uri: 'https://validate.zuup.dev/callback',
+      }),
+    },
+    env,
+  );
+  assert.equal(valRes.status, 200);
+  const valJson = (await valRes.json()) as { access_token: string; token: string };
+  assert.equal(valJson.access_token, 'val-access-1');
+  assert.equal(valJson.token, 'val-access-1');
+});
+
+test('WebAuthn ES256 COSE->SPKI conversion and assertion verification succeed with WebCrypto keys', async () => {
+  const keyPair = (await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify'],
+  )) as CryptoKeyPair;
+
+  const jwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey);
+  const xBytes = Uint8Array.from(atob(jwk.x!.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((jwk.x!.length + 3) % 4)), (ch) => ch.charCodeAt(0));
+  const yBytes = Uint8Array.from(atob(jwk.y!.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((jwk.y!.length + 3) % 4)), (ch) => ch.charCodeAt(0));
+
+  const coseMap = new Map<unknown, unknown>([
+    [1, 2],
+    [3, -7],
+    [-1, 1],
+    [-2, xBytes],
+    [-3, yBytes],
+  ]);
+  const { spkiB64, alg } = coseKeyToSpki(coseMap);
+  assert.equal(alg, -7);
+
+  const challenge = 'test-passkey-challenge-xyz';
+  const rpId = 'auth.zuup.dev';
+  const clientDataBytes = new TextEncoder().encode(
+    JSON.stringify({ type: 'webauthn.get', challenge, origin: 'https://auth.zuup.dev' }),
+  );
+  const rpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rpId)));
+  const authData = new Uint8Array(37);
+  authData.set(rpHash, 0);
+  authData[32] = 0x05; // UP + UV
+  new DataView(authData.buffer).setUint32(33, 5, false);
+
+  const clientHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataBytes));
+  const payload = new Uint8Array(authData.length + clientHash.length);
+  payload.set(authData, 0);
+  payload.set(clientHash, authData.length);
+
+  const sigBuf = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keyPair.privateKey, payload);
+  const result = await verifyPasskeyAssertion({
+    authenticatorDataB64: b64uEncode(authData),
+    clientDataJsonB64: b64uEncode(clientDataBytes),
+    signatureB64: b64uEncode(new Uint8Array(sigBuf)),
+    publicKeySpkiB64: spkiB64,
+    alg: -7,
+    expectedChallenge: challenge,
+    rpId,
+    previousCounter: 1,
+  });
+  assert.equal(result.verified, true);
+  assert.equal(result.nextCounter, 5);
 });

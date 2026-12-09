@@ -30,6 +30,9 @@ app.use('*', async (c, next) => {
     }
     return c.html(renderAdminConsole());
   }
+  if (url.hostname === 'join.zuup.dev' && (url.pathname === '/' || url.pathname === '')) {
+    return c.redirect(`https://auth.zuup.dev/join${url.search}`);
+  }
   await next();
 });
 

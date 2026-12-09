@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
-import type { AppEnv } from '../types';
+import type { AppEnv, Env } from '../types';
 import {
+  isAllowedRedirectUrl,
   recordAuthLog,
   TABLE_IDENT_RE,
   verifyAdminAccess,
@@ -30,6 +31,25 @@ const consoleGate = async (c: import('hono').Context<AppEnv>) => {
 adminRoutes.get('/admin', consoleGate);
 adminRoutes.get('/dash', consoleGate);
 
+function razorpayAuthHeader(env: Env): string | null {
+  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) return null;
+  return 'Basic ' + btoa(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`);
+}
+
+async function fetchRazorpayJson<T>(env: Env, path: string): Promise<T | null> {
+  const auth = razorpayAuthHeader(env);
+  if (!auth) return null;
+  try {
+    const res = await fetch(`https://api.razorpay.com${path}`, {
+      headers: { Authorization: auth },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 adminRoutes.get('/api/admin/auth-status', async (c) => {
   const isAuthed = await verifyAdminAccess(c);
   let email = '';
@@ -57,6 +77,7 @@ adminRoutes.get('/api/admin/metrics', async (c) => {
   let dbHealthy = false;
   let totalUsers = 0;
   let kycVerifiedCount = 0;
+  let passkeyCount = 0;
   const supabaseAdmin = initSupabaseAdmin(c.env);
 
   try {
@@ -71,38 +92,63 @@ adminRoutes.get('/api/admin/metrics', async (c) => {
     dbLatency = Date.now() - startTime;
   }
 
+  try {
+    const { count } = await supabaseAdmin.from('user_passkeys').select('id', { count: 'exact', head: true });
+    if (typeof count === 'number') passkeyCount = count;
+  } catch {
+    // Optional table
+  }
+
   let totalPayments = 0;
   let totalVolume = 0;
   try {
     const { data: payData } = await supabaseAdmin.from('payments').select('amount, status');
     if (payData && payData.length > 0) {
       totalPayments = payData.length;
-      totalVolume = payData.reduce((acc, p) => acc + (p.status === 'paid' ? Number(p.amount || 0) : 0), 0);
-    } else if (c.env.ZUUP_OAUTH) {
-      const kvPayRaw = await c.env.ZUUP_OAUTH.get('recent_payments');
-      if (kvPayRaw) {
-        const kvPays = JSON.parse(kvPayRaw) as Array<{ status?: string; amount?: number }>;
-        totalPayments = kvPays.length;
-        totalVolume = kvPays.reduce((acc, p) => acc + (p.status === 'paid' ? Number(p.amount || 0) : 0), 0);
-      }
+      totalVolume = payData.reduce((acc, p) => acc + (p.status === 'paid' || p.status === 'captured' ? Number(p.amount || 0) : 0), 0);
     }
   } catch {
-    // Keep zeroed metrics
+    // Keep DB fallback
+  }
+
+  if (totalPayments === 0) {
+    const rzpPays = await fetchRazorpayJson<{ items?: Array<{ amount?: number; status?: string }> }>(
+      c.env,
+      '/v1/payments?count=50',
+    );
+    if (rzpPays?.items?.length) {
+      totalPayments = rzpPays.items.length;
+      totalVolume = rzpPays.items.reduce(
+        (acc, p) => acc + (p.status === 'captured' || p.status === 'authorized' ? Number(p.amount || 0) / 100 : 0),
+        0,
+      );
+    }
   }
 
   let paymentLinksCount = 0;
   try {
-    const { data: linkData } = await supabaseAdmin.from('payment_links').select('id');
-    if (linkData) paymentLinksCount = linkData.length;
+    const { count } = await supabaseAdmin.from('payment_links').select('id', { count: 'exact', head: true });
+    if (typeof count === 'number') paymentLinksCount = count;
   } catch {
-    if (c.env.ZUUP_OAUTH) {
-      try {
-        const kvLinks = await c.env.ZUUP_OAUTH.get('recent_payment_links');
-        if (kvLinks) paymentLinksCount = (JSON.parse(kvLinks) as unknown[]).length;
-      } catch {
-        // Ignore KV error
-      }
-    }
+    // Fallback
+  }
+  if (paymentLinksCount === 0) {
+    const rzpLinks = await fetchRazorpayJson<{ payment_links?: unknown[]; items?: unknown[] }>(
+      c.env,
+      '/v1/payment_links?count=50',
+    );
+    paymentLinksCount = rzpLinks?.payment_links?.length || rzpLinks?.items?.length || 0;
+  }
+
+  let pendingKycLinksCount = 0;
+  try {
+    const { count } = await supabaseAdmin
+      .from('kyc_verification_links')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'pending');
+    if (typeof count === 'number') pendingKycLinksCount = count;
+  } catch {
+    // Optional table
   }
 
   const metricsObj = {
@@ -117,6 +163,8 @@ adminRoutes.get('/api/admin/metrics', async (c) => {
     totalPayments,
     totalKycCount: kycVerifiedCount,
     kycVerifiedCount,
+    passkeyCount,
+    pendingKycLinksCount,
     totalLinksCount: paymentLinksCount,
     paymentLinksCount,
     uptime: '100% (Cloudflare Edge)',
@@ -193,24 +241,173 @@ adminRoutes.delete('/api/admin/oauth-apps/:id', async (c) => {
   return c.json({ success: true });
 });
 
+// ---------------------------------------------------------------------------
+// Payments, Payment Links, and Razorpay Bills / Invoices
+// ---------------------------------------------------------------------------
+
 adminRoutes.get('/api/admin/payments', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
   const supabaseAdmin = initSupabaseAdmin(c.env);
+  const merged = new Map<string, Record<string, unknown>>();
+
   try {
-    const { data, error } = await supabaseAdmin.from('payments').select('*').order('created_at', { ascending: false }).limit(100);
-    if (!error && data && data.length > 0) return c.json({ payments: data });
+    const { data } = await supabaseAdmin.from('payments').select('*').order('created_at', { ascending: false }).limit(100);
+    for (const row of data || []) {
+      const id = String((row as Record<string, unknown>).payment_id || (row as Record<string, unknown>).id);
+      merged.set(id, row as Record<string, unknown>);
+    }
   } catch {
-    // Fallback to KV
+    // Continue to Razorpay merge
   }
-  if (c.env.ZUUP_OAUTH) {
-    try {
-      const kvPayRaw = await c.env.ZUUP_OAUTH.get('recent_payments');
-      return c.json({ payments: kvPayRaw ? JSON.parse(kvPayRaw) : [] });
-    } catch {
-      return c.json({ payments: [] });
+
+  const rzpPays = await fetchRazorpayJson<{
+    items?: Array<{
+      id: string;
+      order_id?: string;
+      amount: number;
+      currency: string;
+      status: string;
+      email?: string;
+      contact?: string;
+      method?: string;
+      description?: string;
+      created_at?: number;
+      notes?: Record<string, unknown>;
+    }>;
+  }>(c.env, '/v1/payments?count=50');
+
+  for (const p of rzpPays?.items || []) {
+    if (!merged.has(p.id)) {
+      merged.set(p.id, {
+        id: p.id,
+        payment_id: p.id,
+        order_id: p.order_id || null,
+        amount: p.amount / 100,
+        currency: p.currency || 'INR',
+        status: p.status,
+        customer_email: p.email || null,
+        customer_phone: p.contact || null,
+        client_name: p.description || (p.notes?.site_name as string) || p.method || 'Razorpay',
+        created_at: p.created_at ? new Date(p.created_at * 1000).toISOString() : new Date().toISOString(),
+      });
     }
   }
-  return c.json({ payments: [] });
+
+  const payments = Array.from(merged.values()).sort(
+    (a, b) => new Date(String(b.created_at || 0)).getTime() - new Date(String(a.created_at || 0)).getTime(),
+  );
+  return c.json({ payments });
+});
+
+adminRoutes.get('/api/admin/bills', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const rzpInvoices = await fetchRazorpayJson<{
+    items?: Array<{
+      id: string;
+      invoice_number?: string;
+      customer_details?: { name?: string; email?: string; contact?: string };
+      amount: number;
+      amount_paid?: number;
+      amount_due?: number;
+      currency: string;
+      status: string;
+      short_url?: string;
+      description?: string;
+      created_at?: number;
+      expire_by?: number;
+    }>;
+  }>(c.env, '/v1/invoices?count=50');
+
+  const bills = (rzpInvoices?.items || []).map((inv) => ({
+    id: inv.id,
+    invoice_number: inv.invoice_number || inv.id,
+    description: inv.description || 'Zuup Invoice',
+    customer_name: inv.customer_details?.name || 'Customer',
+    customer_email: inv.customer_details?.email || '',
+    customer_phone: inv.customer_details?.contact || '',
+    amount: (inv.amount || 0) / 100,
+    amount_paid: (inv.amount_paid || 0) / 100,
+    amount_due: (inv.amount_due || 0) / 100,
+    currency: inv.currency || 'INR',
+    status: inv.status,
+    short_url: inv.short_url || '',
+    created_at: inv.created_at ? new Date(inv.created_at * 1000).toISOString() : new Date().toISOString(),
+    expire_by: inv.expire_by ? new Date(inv.expire_by * 1000).toISOString() : null,
+  }));
+
+  return c.json({ bills });
+});
+
+adminRoutes.post('/api/admin/bills/create', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const body = (await c.req.json()) as {
+    title?: string;
+    description?: string;
+    amount?: number | string;
+    currency?: string;
+    customer_name?: string;
+    customer_email?: string;
+    customer_phone?: string;
+    sms_notify?: boolean;
+    email_notify?: boolean;
+  };
+  const amount = Number(body.amount);
+  if (!amount || Number.isNaN(amount) || amount <= 0) {
+    return c.json({ error: 'Valid positive amount is required' }, 400);
+  }
+  const auth = razorpayAuthHeader(c.env);
+  if (!auth) return c.json({ error: 'Razorpay API credentials not configured in Worker' }, 500);
+
+  const label = String(body.title || body.description || 'Zuup Invoice').trim();
+  const payload = {
+    type: 'invoice',
+    description: label,
+    customer: {
+      name: String(body.customer_name || 'Zuup Customer').trim(),
+      ...(body.customer_email ? { email: String(body.customer_email).trim() } : {}),
+      ...(body.customer_phone ? { contact: String(body.customer_phone).trim() } : {}),
+    },
+    line_items: [
+      {
+        name: label,
+        description: String(body.description || label),
+        amount: Math.round(amount * 100),
+        currency: String(body.currency || 'INR'),
+        quantity: 1,
+      },
+    ],
+    email_notify: body.email_notify !== false && Boolean(body.customer_email) ? 1 : 0,
+    sms_notify: body.sms_notify !== false && Boolean(body.customer_phone) ? 1 : 0,
+    currency: String(body.currency || 'INR'),
+  };
+
+  try {
+    const rzpRes = await fetch('https://api.razorpay.com/v1/invoices', {
+      method: 'POST',
+      headers: { Authorization: auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const invData = (await rzpRes.json()) as {
+      id?: string;
+      short_url?: string;
+      status?: string;
+      error?: { description?: string };
+    };
+    if (!rzpRes.ok) {
+      return c.json({ error: invData.error?.description || 'Failed to create bill/invoice' }, rzpRes.status as 400);
+    }
+
+    await recordAuthLog(c, {
+      action: 'admin_bill_create',
+      status: 'success',
+      email: body.customer_email,
+      details: { invoice_id: invData.id, amount },
+    });
+
+    return c.json({ success: true, bill: invData });
+  } catch (e: unknown) {
+    return c.json({ error: e instanceof Error ? e.message : 'Bill creation failed' }, 500);
+  }
 });
 
 adminRoutes.post('/api/admin/payments/create-link', async (c) => {
@@ -220,22 +417,32 @@ adminRoutes.post('/api/admin/payments/create-link', async (c) => {
   if (!amount || Number.isNaN(amount) || amount <= 0) {
     return c.json({ error: 'Valid positive amount is required' }, 400);
   }
-  if (!c.env.RAZORPAY_KEY_ID || !c.env.RAZORPAY_KEY_SECRET) {
+  const authHeader = razorpayAuthHeader(c.env);
+  if (!authHeader) {
     return c.json({ error: 'Razorpay API credentials not configured in Worker' }, 500);
   }
 
   try {
-    const authHeader = 'Basic ' + btoa(`${c.env.RAZORPAY_KEY_ID}:${c.env.RAZORPAY_KEY_SECRET}`);
+    const description = String(body.description || body.title || 'Zuup Services');
+    const customerName = String(body.customer_name || body.client_name || 'Zuup Customer');
+    const customerEmail = body.customer_email ? String(body.customer_email).trim() : null;
+    const customerPhone = body.customer_phone ? String(body.customer_phone).trim() : null;
+
     const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
       method: 'POST',
       headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         amount: Math.round(amount * 100),
         currency: String(body.currency || 'INR'),
-        description: String(body.description || body.title || 'Zuup Services'),
+        description,
         customer: {
-          name: String(body.customer_name || body.client_name || 'Zuup Customer'),
-          email: body.customer_email ? String(body.customer_email) : undefined,
+          name: customerName,
+          ...(customerEmail ? { email: customerEmail } : {}),
+          ...(customerPhone ? { contact: customerPhone } : {}),
+        },
+        notify: {
+          sms: Boolean(customerPhone),
+          email: Boolean(customerEmail),
         },
         callback_url: 'https://auth.zuup.dev/api/payments/verify-redirect',
         callback_method: 'get',
@@ -247,36 +454,42 @@ adminRoutes.post('/api/admin/payments/create-link', async (c) => {
       return c.json({ error: linkData.error?.description || 'Failed to create payment link' }, rzpRes.status as 400);
     }
 
-    const linkRecord = {
+    const dbRecord = {
       id: linkData.id || `plink_${crypto.randomUUID().slice(0, 8)}`,
-      title: String(body.title || body.description || 'Zuup Payment Link'),
       amount,
       currency: String(body.currency || 'INR'),
-      short_url: linkData.short_url,
+      description,
+      customer_email: customerEmail,
+      customer_name: customerName,
+      customer_phone: customerPhone,
+      short_url: linkData.short_url || null,
       status: linkData.status || 'created',
-      client_name: String(body.client_name || 'Zuup'),
+      metadata: {
+        title: String(body.title || description),
+        client_name: String(body.client_name || 'Zuup'),
+      },
       created_at: new Date().toISOString(),
     };
 
     try {
       const supabaseAdmin = initSupabaseAdmin(c.env);
-      await supabaseAdmin.from('payment_links').insert(linkRecord);
+      await supabaseAdmin.from('payment_links').upsert(dbRecord, { onConflict: 'id' });
     } catch {
-      // Optional table
+      // Optional table guard
     }
 
     if (c.env.ZUUP_OAUTH) {
       try {
         const kvLinksRaw = await c.env.ZUUP_OAUTH.get('recent_payment_links');
         const kvLinks = kvLinksRaw ? (JSON.parse(kvLinksRaw) as unknown[]) : [];
-        kvLinks.unshift(linkRecord);
+        kvLinks.unshift({ ...dbRecord, title: description });
         await c.env.ZUUP_OAUTH.put('recent_payment_links', JSON.stringify(kvLinks.slice(0, 50)));
       } catch {
         // Ignore KV error
       }
     }
 
-    return c.json({ success: true, link: linkRecord });
+    return c.json({ success: true, link: { ...dbRecord, title: description } });
   } catch (e: unknown) {
     return c.json({ error: e instanceof Error ? e.message : 'Payment link error' }, 500);
   }
@@ -285,22 +498,160 @@ adminRoutes.post('/api/admin/payments/create-link', async (c) => {
 adminRoutes.get('/api/admin/payment-links', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
   const supabaseAdmin = initSupabaseAdmin(c.env);
+  const merged = new Map<string, Record<string, unknown>>();
+
   try {
-    const { data, error } = await supabaseAdmin.from('payment_links').select('*').order('created_at', { ascending: false }).limit(100);
-    if (!error && data && data.length > 0) return c.json({ links: data });
-  } catch {
-    // Fallback to KV
-  }
-  if (c.env.ZUUP_OAUTH) {
-    try {
-      const kvLinksRaw = await c.env.ZUUP_OAUTH.get('recent_payment_links');
-      return c.json({ links: kvLinksRaw ? JSON.parse(kvLinksRaw) : [] });
-    } catch {
-      return c.json({ links: [] });
+    const { data } = await supabaseAdmin.from('payment_links').select('*').order('created_at', { ascending: false }).limit(100);
+    for (const row of data || []) {
+      const r = row as Record<string, unknown>;
+      merged.set(String(r.id), r);
     }
+  } catch {
+    // Fallback
   }
-  return c.json({ links: [] });
+
+  const rzpLinks = await fetchRazorpayJson<{
+    payment_links?: Array<{
+      id: string;
+      amount: number;
+      currency: string;
+      description?: string;
+      short_url?: string;
+      status: string;
+      created_at?: number;
+      customer?: { name?: string; email?: string; contact?: string };
+    }>;
+  }>(c.env, '/v1/payment_links?count=50');
+
+  for (const pl of rzpLinks?.payment_links || []) {
+    merged.set(pl.id, {
+      ...(merged.get(pl.id) || {}),
+      id: pl.id,
+      amount: (pl.amount || 0) / 100,
+      currency: pl.currency || 'INR',
+      description: pl.description || 'Razorpay Link',
+      title: pl.description || 'Razorpay Link',
+      short_url: pl.short_url || null,
+      status: pl.status,
+      customer_name: pl.customer?.name || null,
+      customer_email: pl.customer?.email || null,
+      created_at: pl.created_at ? new Date(pl.created_at * 1000).toISOString() : new Date().toISOString(),
+    });
+  }
+
+  const links = Array.from(merged.values()).sort(
+    (a, b) => new Date(String(b.created_at || 0)).getTime() - new Date(String(a.created_at || 0)).getTime(),
+  );
+  return c.json({ links });
 });
+
+// ---------------------------------------------------------------------------
+// One-Time MeriPehchaan KYC Verification Links
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/api/admin/kyc/links', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const supabaseAdmin = initSupabaseAdmin(c.env);
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('kyc_verification_links')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) return c.json({ error: error.message }, 500);
+    return c.json({ links: data || [] });
+  } catch (e: unknown) {
+    return c.json({ error: e instanceof Error ? e.message : 'Failed to list KYC links' }, 500);
+  }
+});
+
+adminRoutes.post('/api/admin/kyc/create-link', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const body = (await c.req.json()) as {
+    recipient_name?: string;
+    recipient_email?: string;
+    client_name?: string;
+    redirect_uri?: string;
+    expires_in_hours?: number;
+  };
+
+  const session_id = `kyc1_${crypto.randomUUID().replace(/-/g, '')}`;
+  const client_name = (body.client_name || 'Zuup Verification').trim();
+  const redirect_uri =
+    body.redirect_uri && isAllowedRedirectUrl(body.redirect_uri)
+      ? body.redirect_uri
+      : 'https://auth.zuup.dev/join';
+  const hours = Math.min(Math.max(Number(body.expires_in_hours) || 168, 1), 720);
+  const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+
+  const supabaseAdmin = initSupabaseAdmin(c.env);
+  const row = {
+    session_id,
+    recipient_name: body.recipient_name?.trim() || null,
+    recipient_email: body.recipient_email?.trim() || null,
+    client_name,
+    redirect_uri,
+    status: 'pending',
+    created_by: 'jagrit@zuup.dev',
+    expires_at: expiresAt,
+  };
+
+  const { data, error } = await supabaseAdmin.from('kyc_verification_links').insert(row).select('*').single();
+  if (error) return c.json({ error: error.message }, 500);
+
+  if (c.env.ZUUP_OAUTH) {
+    await c.env.ZUUP_OAUTH.put(
+      `kyc_checkout_${session_id}`,
+      JSON.stringify({
+        redirect_uri,
+        client_name,
+        one_time_link_id: data?.id,
+        recipient_name: row.recipient_name,
+        recipient_email: row.recipient_email,
+        created_at: Date.now(),
+      }),
+      { expirationTtl: hours * 3600 },
+    );
+  }
+
+  await recordAuthLog(c, {
+    action: 'admin_kyc_link_create',
+    status: 'success',
+    email: row.recipient_email || undefined,
+    client_id: client_name,
+    details: { session_id },
+  });
+
+  return c.json({
+    success: true,
+    link: data,
+    kyc_url: `https://auth.zuup.dev/kyc?session_id=${session_id}`,
+    join_url: `https://auth.zuup.dev/join?kyc_session=${session_id}`,
+  });
+});
+
+adminRoutes.delete('/api/admin/kyc/links/:id', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const id = c.req.param('id');
+  const supabaseAdmin = initSupabaseAdmin(c.env);
+  const { data: existing } = await supabaseAdmin
+    .from('kyc_verification_links')
+    .select('session_id')
+    .eq('id', id)
+    .maybeSingle();
+
+  const { error } = await supabaseAdmin.from('kyc_verification_links').delete().eq('id', id);
+  if (error) return c.json({ error: error.message }, 400);
+
+  if (existing?.session_id && c.env.ZUUP_OAUTH) {
+    await c.env.ZUUP_OAUTH.delete(`kyc_checkout_${existing.session_id}`);
+  }
+  return c.json({ success: true });
+});
+
+// ---------------------------------------------------------------------------
+// Users, Roles, Passkeys & Password Resets
+// ---------------------------------------------------------------------------
 
 adminRoutes.get('/api/admin/users', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
@@ -309,7 +660,25 @@ adminRoutes.get('/api/admin/users', async (c) => {
     const supabaseAdmin = initSupabaseAdmin(c.env);
     const { data, error } = await supabaseAdmin.auth.admin.listUsers({ perPage: 1000 });
     if (error) throw error;
-    const sorted = (data?.users || []).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+    const passkeyCounts = new Map<string, number>();
+    try {
+      const { data: pks } = await supabaseAdmin.from('user_passkeys').select('user_id');
+      for (const pk of pks || []) {
+        const uid = String((pk as { user_id: string }).user_id);
+        passkeyCounts.set(uid, (passkeyCounts.get(uid) || 0) + 1);
+      }
+    } catch {
+      // Optional table
+    }
+
+    const sorted = (data?.users || [])
+      .map((u) => ({
+        ...u,
+        passkey_count: passkeyCounts.get(u.id) || 0,
+      }))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
     return c.json({ users: sorted });
   } catch (e: unknown) {
     return c.json({ error: e instanceof Error ? e.message : 'Failed to list users' }, 500);
@@ -402,6 +771,10 @@ adminRoutes.delete('/api/admin/users/:id', async (c) => {
     return c.json({ error: e instanceof Error ? e.message : 'Delete failed' }, 400);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Database Explorer, SQL Runner, Logs, KYC Directory & Infrastructure
+// ---------------------------------------------------------------------------
 
 adminRoutes.get('/api/admin/tables', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
@@ -559,6 +932,9 @@ adminRoutes.post('/api/admin/sql', async (c) => {
     });
     if (rpcRes.ok) {
       const data = await rpcRes.json();
+      if (data && typeof data === 'object' && !Array.isArray(data) && 'error' in (data as Record<string, unknown>)) {
+        return c.json({ success: false, error: (data as { error?: string }).error, rows: [] }, 400);
+      }
       const rows = Array.isArray(data) ? data : [data];
       return c.json({
         success: true,
@@ -570,31 +946,11 @@ adminRoutes.post('/api/admin/sql', async (c) => {
     // Try studio endpoint next
   }
 
-  try {
-    const pgRes = await fetch(new URL('/pg/query', c.env.SUPABASE_URL).toString(), {
-      method: 'POST',
-      headers: {
-        apikey: c.env.SUPABASE_SERVICE_ROLE_KEY,
-        Authorization: `Bearer ${c.env.SUPABASE_SERVICE_ROLE_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ query: trimmed }),
-    });
-    if (pgRes.ok) {
-      const data = (await pgRes.json()) as { result?: unknown[] };
-      const rows = data.result || (Array.isArray(data) ? data : []);
-      const columns = rows.length > 0 && typeof rows[0] === 'object' && rows[0] ? Object.keys(rows[0] as object) : [];
-      return c.json({ success: true, rows, columns });
-    }
-  } catch {
-    // Fall through
-  }
-
   return c.json(
     {
       success: false,
       install_needed: true,
-      error: 'exec_sql RPC unavailable on upstream Supabase project.',
+      error: 'exec_sql RPC unavailable or failed on upstream Supabase project.',
       rows: [],
     },
     400,
@@ -639,7 +995,7 @@ adminRoutes.get('/api/admin/kyc', async (c) => {
     const { data, error } = await supabaseAdmin.from('kyc_verifications').select('*').order('verified_at', { ascending: false }).limit(100);
     if (!error && data && data.length > 0) return c.json({ kyc_logs: data });
   } catch {
-    // Synthesize from user metadata fallback
+    // Synthesize fallback
   }
 
   try {
@@ -673,25 +1029,26 @@ adminRoutes.get('/api/admin/infra', async (c) => {
     { name: 'SUPABASE_ANON_KEY', configured: Boolean(c.env.SUPABASE_ANON_KEY) },
     { name: 'SUPABASE_SERVICE_ROLE_KEY', configured: Boolean(c.env.SUPABASE_SERVICE_ROLE_KEY) },
     { name: 'SUPABASE_JWT_SECRET', configured: Boolean(c.env.SUPABASE_JWT_SECRET) },
-    { name: 'GATEWAY_SECRET', configured: Boolean(c.env.GATEWAY_SECRET) },
+    { name: 'GOOGLE_CLIENT_ID', configured: Boolean(c.env.GOOGLE_CLIENT_ID) },
+    { name: 'GOOGLE_CLIENT_SECRET', configured: Boolean(c.env.GOOGLE_CLIENT_SECRET) },
     { name: 'TURNSTILE_SECRET_KEY', configured: Boolean(c.env.TURNSTILE_SECRET_KEY) },
     { name: 'RAZORPAY_KEY_ID', configured: Boolean(c.env.RAZORPAY_KEY_ID) },
     { name: 'RAZORPAY_KEY_SECRET', configured: Boolean(c.env.RAZORPAY_KEY_SECRET) },
     { name: 'MERIPEHCHAAN_CLIENT_ID', configured: Boolean(c.env.MERIPEHCHAAN_CLIENT_ID) },
     { name: 'RATE_LIMITER KV', configured: Boolean(c.env.RATE_LIMITER) },
     { name: 'ZUUP_OAUTH KV', configured: Boolean(c.env.ZUUP_OAUTH) },
-    { name: 'CLOUDFLARE_API_TOKEN', configured: Boolean(c.env.CLOUDFLARE_API_TOKEN && c.env.CLOUDFLARE_ZONE_ID) },
   ];
 
   const targets = [
     'https://zuup.dev',
-    'https://dashboard.zuup.dev',
+    'https://auth.zuup.dev/health',
+    'https://dash.zuup.dev',
     'https://code.zuup.dev',
-    'https://watch.zuup.dev',
+    'https://validate.zuup.dev',
+    'https://people.zuup.dev',
+    'https://events.zuup.dev',
     'https://refer.zuup.dev',
     'https://clubs.zuup.dev',
-    'https://people.zuup.dev',
-    'https://moza-help-bot.zuup.workers.dev',
   ];
 
   const probes = await Promise.all(

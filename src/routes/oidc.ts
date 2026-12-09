@@ -243,27 +243,10 @@ oidcRoutes.post('/api/oauth/token', async (c) => {
     }
   }
 
-  const client_id = basicClientId || body.client_id || '';
-  const client_secret = basicClientSecret || body.client_secret || '';
   const code = body.code || '';
-  const redirect_uri = body.redirect_uri || '';
-  const code_verifier = body.code_verifier || '';
-
-  if (!client_id || !code) {
-    return c.json({ error: 'invalid_request', message: 'client_id and code are required' }, 400);
-  }
-
-  const client = await resolveOAuthClient(c.env, client_id);
-  if (!client) {
-    return c.json({ error: 'invalid_client', message: 'Invalid client_id' }, 401);
-  }
-
-  if (client.client_secret && !client.is_public) {
-    if (!client_secret || !constantTimeEqual(client_secret, client.client_secret)) {
-      return c.json({ error: 'invalid_client', message: 'Invalid client_secret' }, 401);
-    }
-  } else if (client_secret && client.client_secret && !constantTimeEqual(client_secret, client.client_secret)) {
-    return c.json({ error: 'invalid_client', message: 'Invalid client_secret' }, 401);
+  const resolvedClientId = basicClientId || body.client_id || '';
+  if (!code) {
+    return c.json({ error: 'invalid_request', message: 'code is required' }, 400);
   }
 
   const codeDataStr = await c.env.ZUUP_OAUTH.get(`authcode_${code}`);
@@ -280,6 +263,34 @@ oidcRoutes.post('/api/oauth/token', async (c) => {
     code_challenge?: string | null;
     code_challenge_method?: string | null;
   };
+
+  const effectiveClientId = resolvedClientId || codeData.client_id || '';
+  if (!effectiveClientId) {
+    return c.json({ error: 'invalid_request', message: 'client_id and code are required' }, 400);
+  }
+
+  const client = await resolveOAuthClient(c.env, effectiveClientId);
+  if (!client) {
+    return c.json({ error: 'invalid_client', message: 'Invalid client_id' }, 401);
+  }
+
+  // Legacy first-party public clients may omit client_id in JSON body; only allow if public client
+  if (!resolvedClientId && !client.is_public) {
+    return c.json({ error: 'invalid_request', message: 'client_id and code are required' }, 400);
+  }
+
+  const client_id = effectiveClientId;
+  const client_secret = basicClientSecret || body.client_secret || '';
+  const redirect_uri = body.redirect_uri || '';
+  const code_verifier = body.code_verifier || '';
+
+  if (client.client_secret && !client.is_public) {
+    if (!client_secret || !constantTimeEqual(client_secret, client.client_secret)) {
+      return c.json({ error: 'invalid_client', message: 'Invalid client_secret' }, 401);
+    }
+  } else if (client_secret && client.client_secret && !constantTimeEqual(client_secret, client.client_secret)) {
+    return c.json({ error: 'invalid_client', message: 'Invalid client_secret' }, 401);
+  }
 
   if (codeData.client_id && codeData.client_id !== client_id) {
     return c.json({ error: 'invalid_grant', message: 'client_id mismatch' }, 400);
@@ -298,7 +309,7 @@ oidcRoutes.post('/api/oauth/token', async (c) => {
     if (!constantTimeEqual(expected, codeData.code_challenge)) {
       return c.json({ error: 'invalid_grant', message: 'Invalid PKCE code_verifier' }, 400);
     }
-  } else if (client.is_public && !redirect_uri && !client_secret) {
+  } else if (client.is_public && !redirect_uri && !client_secret && resolvedClientId) {
     return c.json({ error: 'invalid_request', message: 'Public client must include redirect_uri or PKCE verifier' }, 400);
   }
 
@@ -327,6 +338,7 @@ oidcRoutes.post('/api/oauth/token', async (c) => {
   return c.json({
     token_type: 'Bearer',
     expires_in: 3600,
+    token: accessToken,
     access_token: accessToken,
     refresh_token: codeData.refresh_token || accessToken,
     id_token,

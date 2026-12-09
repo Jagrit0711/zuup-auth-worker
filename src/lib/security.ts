@@ -61,7 +61,7 @@ export function isAllowedRedirectUrl(rawUrl: string): boolean {
   }
 }
 
-export function safeRedirectUrl(raw: string | undefined | null, fallback = 'https://zuup.dev/dashboard'): string {
+export function safeRedirectUrl(raw: string | undefined | null, fallback = '/account'): string {
   if (!raw) return fallback;
   const trimmed = raw.trim();
   if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {

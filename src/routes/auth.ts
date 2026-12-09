@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
-import type { AppEnv } from '../types';
+import type { Context } from 'hono';
+import { getCookie } from 'hono/cookie';
+import type { AppEnv, Env } from '../types';
 import {
   checkRateLimit,
   clearSSOCookies,
@@ -15,8 +17,17 @@ import {
 } from '../lib/security';
 import { initSupabaseAdmin, initSupabaseAnon } from '../lib/supabase';
 import { handleSSORedirect } from '../lib/oauthClients';
-import { renderAuthPage, renderUpdatePasswordPage } from '../ui/authPages';
-import { getCookie } from 'hono/cookie';
+import {
+  b64uDecode,
+  b64uEncode,
+  parseRegistrationAttestation,
+  verifyPasskeyAssertion,
+} from '../lib/webauthn';
+import {
+  renderAccountPage,
+  renderAuthPage,
+  renderUpdatePasswordPage,
+} from '../ui/authPages';
 
 export const authRoutes = new Hono<AppEnv>();
 
@@ -27,6 +38,208 @@ function resolveSiteName(redirectTo?: string, redirectUri?: string): string {
     return new URL(candidate).hostname;
   } catch {
     return 'Zuup';
+  }
+}
+
+function getRpId(reqUrl: string): string {
+  const host = new URL(reqUrl).hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1') return host;
+  if (host === 'zuup.dev' || host.endsWith('.zuup.dev')) return 'auth.zuup.dev';
+  return host;
+}
+
+function resolveGoogleRedirectUri(reqUrl: string): string {
+  const url = new URL(reqUrl);
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
+    return `${url.origin}/auth/callback/google`;
+  }
+  return 'https://auth.zuup.dev/auth/v1/callback';
+}
+
+async function resolveAuthenticatedUser(
+  c: Context<AppEnv>,
+): Promise<{ id: string; email: string; name: string; user: Record<string, unknown> } | null> {
+  const { token } = extractBearerOrCookieToken(c);
+  if (!token || !c.env.SUPABASE_URL || !c.env.SUPABASE_ANON_KEY) return null;
+  try {
+    const supabase = initSupabaseAnon(c.env);
+    const { data, error } = await supabase.auth.getUser(token);
+    if (!error && data?.user?.id) {
+      const meta = (data.user.user_metadata || {}) as Record<string, unknown>;
+      return {
+        id: data.user.id,
+        email: data.user.email || '',
+        name: String(meta.full_name || meta.name || data.user.email || 'Zuup Member'),
+        user: data.user as unknown as Record<string, unknown>,
+      };
+    }
+  } catch {
+    // Fall back to JWT verification below
+  }
+  const payload = await verifyJwtWithEnv(c.env, token);
+  if (payload?.sub && typeof payload.email === 'string') {
+    return {
+      id: String(payload.sub),
+      email: payload.email,
+      name: String(payload.name || payload.email),
+      user: payload as unknown as Record<string, unknown>,
+    };
+  }
+  return null;
+}
+
+async function signGoogleStatePayload(env: Env, payload: Record<string, string>): Promise<string> {
+  const raw = b64uEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const secret = env.ZUUP_OAUTH_SIGNING_SECRET || env.SUPABASE_JWT_SECRET || 'zuup-google-state';
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(raw)));
+  return `zgoogle_${raw}.${b64uEncode(sig)}`;
+}
+
+async function readGoogleState(
+  c: Context<AppEnv>,
+  state: string | undefined,
+): Promise<{ redirect_to?: string; client_id?: string; redirect_uri?: string }> {
+  if (!state) return {};
+  if (c.env.ZUUP_OAUTH) {
+    const kvRaw = await c.env.ZUUP_OAUTH.get(`gstate_${state}`);
+    if (kvRaw) {
+      await c.env.ZUUP_OAUTH.delete(`gstate_${state}`);
+      try {
+        return JSON.parse(kvRaw) as { redirect_to?: string; client_id?: string; redirect_uri?: string };
+      } catch {
+        // Fall through
+      }
+    }
+  }
+  if (state.startsWith('zgoogle_') && state.includes('.')) {
+    const rest = state.slice('zgoogle_'.length);
+    const dot = rest.indexOf('.');
+    const raw = rest.slice(0, dot);
+    const sig = rest.slice(dot + 1);
+    const secret = c.env.ZUUP_OAUTH_SIGNING_SECRET || c.env.SUPABASE_JWT_SECRET || 'zuup-google-state';
+    try {
+      const key = await crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(secret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['verify'],
+      );
+      const sigBytes = b64uDecode(sig);
+      const rawBytes = new TextEncoder().encode(raw);
+      const valid = await crypto.subtle.verify(
+        'HMAC',
+        key,
+        sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength) as ArrayBuffer,
+        rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength) as ArrayBuffer,
+      );
+      if (valid) {
+        return JSON.parse(new TextDecoder().decode(b64uDecode(raw))) as {
+          redirect_to?: string;
+          client_id?: string;
+          redirect_uri?: string;
+        };
+      }
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+async function handleDirectGoogleCallback(c: Context<AppEnv>, callbackUri: string): Promise<Response> {
+  const code = c.req.query('code');
+  const state = c.req.query('state');
+  const error = c.req.query('error');
+  const errorDesc = c.req.query('error_description');
+
+  const stateData = await readGoogleState(c, state);
+  const redirect_to = stateData.redirect_to || c.req.query('redirect_to') || '';
+  const client_id = stateData.client_id || c.req.query('client_id') || '';
+  const redirect_uri = stateData.redirect_uri || c.req.query('redirect_uri') || '';
+
+  if (error) {
+    const loginErrUrl = new URL('/login', new URL(c.req.url).origin);
+    if (client_id) loginErrUrl.searchParams.set('client_id', client_id);
+    if (redirect_uri) loginErrUrl.searchParams.set('redirect_uri', redirect_uri);
+    if (redirect_to) loginErrUrl.searchParams.set('redirect_to', redirect_to);
+    loginErrUrl.searchParams.set('auth_error', errorDesc || error);
+    return c.redirect(loginErrUrl.toString());
+  }
+
+  if (!code) {
+    return c.redirect('/login?auth_error=Missing+Google+authorization+code');
+  }
+
+  try {
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: c.env.GOOGLE_CLIENT_ID || '',
+        client_secret: c.env.GOOGLE_CLIENT_SECRET || '',
+        redirect_uri: callbackUri,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+
+    if (!tokenRes.ok) {
+      throw new Error(`Google token exchange failed (${tokenRes.status})`);
+    }
+
+    const tokenData = (await tokenRes.json()) as { id_token?: string; access_token?: string };
+    if (!tokenData.id_token) throw new Error('Google did not return an id_token');
+
+    const supabase = initSupabaseAnon(c.env);
+    const { data, error: signInError } = await supabase.auth.signInWithIdToken({
+      provider: 'google',
+      token: tokenData.id_token,
+      access_token: tokenData.access_token || undefined,
+    });
+
+    if (signInError || !data?.session) {
+      throw new Error(signInError?.message || 'Supabase ID token sign in failed');
+    }
+
+    await setSSOCookie(c, data.session.access_token);
+    await recordAuthLog(c, {
+      action: 'google_oauth',
+      status: 'success',
+      site: redirect_to || redirect_uri,
+      client_id,
+      email: data.user?.email,
+      user_id: data.user?.id,
+    });
+
+    const ssoRes = await handleSSORedirect(
+      c,
+      client_id || undefined,
+      redirect_uri || undefined,
+      { session: data.session, user: data.user as unknown as Record<string, unknown> },
+      redirect_to || undefined,
+    );
+    if (ssoRes.redirect_to) return c.redirect(ssoRes.redirect_to);
+    return c.redirect(safeRedirectUrl(redirect_to || redirect_uri, '/account'));
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Google authentication failed';
+    await recordAuthLog(c, {
+      action: 'google_oauth',
+      status: 'failed',
+      site: redirect_to || redirect_uri,
+      client_id,
+      details: { error: msg },
+    });
+    const safeBack = new URL('/login', new URL(c.req.url).origin);
+    safeBack.searchParams.set('auth_error', msg);
+    return c.redirect(safeBack.toString());
   }
 }
 
@@ -95,13 +308,17 @@ authRoutes.get('/signup', async (c) => {
 authRoutes.get('/forgot-password', (c) => {
   const error = c.req.query('error') || undefined;
   const redirectTo = c.req.query('redirect_to') || '';
+  const redirectUri = c.req.query('redirect_uri') || '';
+  const clientId = c.req.query('client_id') || '';
   c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
   return c.html(
     renderAuthPage({
       mode: 'forgot',
       error,
-      siteName: resolveSiteName(redirectTo),
+      siteName: resolveSiteName(redirectTo, redirectUri),
       turnstileSiteKey: getSiteKey(c.env),
+      clientId,
+      redirectUri,
       redirectTo,
     }),
   );
@@ -112,12 +329,78 @@ authRoutes.get('/update-password', (c) => {
   return c.html(renderUpdatePasswordPage(getSiteKey(c.env)));
 });
 
+authRoutes.get('/account', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) {
+    return c.redirect(`/login?redirect_to=${encodeURIComponent(c.req.url)}`);
+  }
+
+  let passkeys: Array<{ id: string; label: string; alg: number; created_at: string; last_used_at: string | null }> = [];
+  let kycRecord: Record<string, unknown> | null = null;
+
+  if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    const admin = initSupabaseAdmin(c.env);
+    try {
+      const { data: pkRows } = await admin
+        .from('user_passkeys')
+        .select('id, label, alg, created_at, last_used_at')
+        .eq('user_id', authed.id)
+        .order('created_at', { ascending: false });
+      if (pkRows) passkeys = pkRows as typeof passkeys;
+    } catch {
+      // Optional table query guard
+    }
+    try {
+      const { data: kyc } = await admin
+        .from('kyc_verifications')
+        .select('verified_name, masked_aadhaar, dob, gender, verified_at, provider')
+        .eq('user_id', authed.id)
+        .maybeSingle();
+      if (kyc) kycRecord = kyc as Record<string, unknown>;
+    } catch {
+      // Optional table query guard
+    }
+  }
+
+  c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+  return c.html(
+    renderAccountPage({
+      user: authed,
+      passkeys,
+      kyc: kycRecord,
+      turnstileSiteKey: getSiteKey(c.env),
+    }),
+  );
+});
+
 authRoutes.get('/auth/google', async (c) => {
-  if (!c.env.SUPABASE_URL) return c.text('Supabase URL missing', 500);
   const redirectTo = c.req.query('redirect_to') || '';
   const clientId = c.req.query('client_id') || '';
   const redirectUri = c.req.query('redirect_uri') || '';
 
+  // Use direct Google OAuth with GOOGLE_CLIENT_ID so consent displays auth.zuup.dev instead of *.supabase.co
+  if (c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET) {
+    const statePayload = {
+      redirect_to: redirectTo,
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      nonce: crypto.randomUUID(),
+    };
+    const state = await signGoogleStatePayload(c.env, statePayload);
+    if (c.env.ZUUP_OAUTH) {
+      await c.env.ZUUP_OAUTH.put(`gstate_${state}`, JSON.stringify(statePayload), { expirationTtl: 600 });
+    }
+    const googleAuth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    googleAuth.searchParams.set('client_id', c.env.GOOGLE_CLIENT_ID);
+    googleAuth.searchParams.set('redirect_uri', resolveGoogleRedirectUri(c.req.url));
+    googleAuth.searchParams.set('response_type', 'code');
+    googleAuth.searchParams.set('scope', 'openid email profile');
+    googleAuth.searchParams.set('state', state);
+    googleAuth.searchParams.set('prompt', 'select_account');
+    return c.redirect(googleAuth.toString());
+  }
+
+  if (!c.env.SUPABASE_URL) return c.text('Google OAuth configuration missing', 500);
   const origin = new URL(c.req.url).origin;
   const callbackUrl = new URL('/auth/callback', origin);
   if (redirectTo) callbackUrl.searchParams.set('redirect_to', redirectTo);
@@ -130,109 +413,23 @@ authRoutes.get('/auth/google', async (c) => {
   return c.redirect(authUrl.toString());
 });
 
+authRoutes.get('/auth/v1/callback', async (c, next) => {
+  const state = c.req.query('state') || '';
+  if (state.startsWith('zgoogle_')) {
+    return handleDirectGoogleCallback(c, 'https://auth.zuup.dev/auth/v1/callback');
+  }
+  await next();
+});
+
 authRoutes.get('/auth/callback/google', async (c) => {
-  const code = c.req.query('code');
-  const state = c.req.query('state');
-  const error = c.req.query('error');
-  const errorDesc = c.req.query('error_description');
-
-  let stateData: { redirect_to?: string; client_id?: string; redirect_uri?: string } = {};
-  if (state && c.env.ZUUP_OAUTH) {
-    const rawState = await c.env.ZUUP_OAUTH.get(`gstate_${state}`);
-    if (rawState) {
-      try {
-        stateData = JSON.parse(rawState);
-      } catch {
-        // Ignore invalid KV JSON
-      }
-      await c.env.ZUUP_OAUTH.delete(`gstate_${state}`);
-    }
-  }
-
-  const redirect_to = stateData.redirect_to || c.req.query('redirect_to') || '';
-  const client_id = stateData.client_id || c.req.query('client_id') || '';
-  const redirect_uri = stateData.redirect_uri || c.req.query('redirect_uri') || '';
-
-  if (error) {
-    const safeTarget = safeRedirectUrl(redirect_to || redirect_uri, '/login');
-    const errUrl = new URL(safeTarget, c.req.url);
-    errUrl.searchParams.set('auth_error', errorDesc || error);
-    return c.redirect(errUrl.toString());
-  }
-
-  if (!code) {
-    return c.redirect('/login?auth_error=Missing+Google+authorization+code');
-  }
-
-  try {
-    const callbackUrl = new URL('/auth/callback/google', c.req.url).toString();
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        code,
-        client_id: c.env.GOOGLE_CLIENT_ID || '',
-        client_secret: c.env.GOOGLE_CLIENT_SECRET || '',
-        redirect_uri: callbackUrl,
-        grant_type: 'authorization_code',
-      }).toString(),
-    });
-
-    if (!tokenRes.ok) {
-      throw new Error(`Google token exchange failed (${tokenRes.status})`);
-    }
-
-    const tokenData = (await tokenRes.json()) as { id_token?: string; access_token?: string };
-    if (!tokenData.id_token) throw new Error('Google did not return an id_token');
-
-    const supabase = initSupabaseAnon(c.env);
-    const { data, error: signInError } = await supabase.auth.signInWithIdToken({
-      provider: 'google',
-      token: tokenData.id_token,
-      access_token: tokenData.access_token || undefined,
-    });
-
-    if (signInError || !data?.session) {
-      throw new Error(signInError?.message || 'Supabase ID token sign in failed');
-    }
-
-    await setSSOCookie(c, data.session.access_token);
-    await recordAuthLog(c, {
-      action: 'google_oauth',
-      status: 'success',
-      site: redirect_to || redirect_uri,
-      client_id,
-      email: data.user?.email,
-      user_id: data.user?.id,
-    });
-
-    const ssoRes = await handleSSORedirect(
-      c,
-      client_id || undefined,
-      redirect_uri || undefined,
-      { session: data.session, user: data.user as unknown as Record<string, unknown> },
-      redirect_to || undefined,
-    );
-    if (ssoRes.redirect_to) return c.redirect(ssoRes.redirect_to);
-    return c.redirect(safeRedirectUrl(redirect_to || redirect_uri, 'https://zuup.dev/dashboard'));
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Google authentication failed';
-    await recordAuthLog(c, {
-      action: 'google_oauth',
-      status: 'failed',
-      site: redirect_to || redirect_uri,
-      client_id,
-      details: { error: msg },
-    });
-    const safeTarget = safeRedirectUrl(redirect_to || redirect_uri, '/login');
-    const errUrl = new URL(safeTarget, c.req.url);
-    errUrl.searchParams.set('auth_error', msg);
-    return c.redirect(errUrl.toString());
-  }
+  const callbackUrl = new URL('/auth/callback/google', c.req.url).toString();
+  return handleDirectGoogleCallback(c, callbackUrl);
 });
 
 authRoutes.get('/auth/callback', async (c) => {
   const code = c.req.query('code');
+  const tokenHash = c.req.query('token_hash');
+  const type = c.req.query('type');
   const error = c.req.query('error');
   const errorDesc = c.req.query('error_description');
   const client_id = c.req.query('client_id') || '';
@@ -240,9 +437,18 @@ authRoutes.get('/auth/callback', async (c) => {
   const redirect_to = c.req.query('redirect_to') || '';
 
   if (error) {
-    const errUrl = new URL(safeRedirectUrl(redirect_to || redirect_uri, '/login'), c.req.url);
+    const errUrl = new URL('/login', new URL(c.req.url).origin);
     errUrl.searchParams.set('auth_error', errorDesc || error);
     return c.redirect(errUrl.toString());
+  }
+
+  if (type === 'recovery' && (tokenHash || code)) {
+    const up = new URL('/update-password', new URL(c.req.url).origin);
+    if (tokenHash) up.searchParams.set('token_hash', tokenHash);
+    if (code) up.searchParams.set('code', code);
+    up.searchParams.set('type', 'recovery');
+    if (redirect_to) up.searchParams.set('redirect_to', redirect_to);
+    return c.redirect(up.toString());
   }
 
   if (code) {
@@ -261,10 +467,10 @@ authRoutes.get('/auth/callback', async (c) => {
         redirect_to || undefined,
       );
       if (ssoRes.redirect_to) return c.redirect(ssoRes.redirect_to);
-      return c.redirect(safeRedirectUrl(redirect_to || redirect_uri, 'https://zuup.dev/dashboard'));
+      return c.redirect(safeRedirectUrl(redirect_to || redirect_uri, '/account'));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Authentication failed';
-      const errUrl = new URL(safeRedirectUrl(redirect_to || redirect_uri, '/login'), c.req.url);
+      const errUrl = new URL('/login', new URL(c.req.url).origin);
       errUrl.searchParams.set('auth_error', msg);
       return c.redirect(errUrl.toString());
     }
@@ -283,6 +489,10 @@ authRoutes.get('/auth/callback', async (c) => {
     const q = new URLSearchParams(window.location.search);
     try {
       const h = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      if (h.get('type') === 'recovery') {
+        window.location.href = '/update-password' + window.location.search + window.location.hash;
+        return;
+      }
       const access_token = h.get('access_token');
       const refresh_token = h.get('refresh_token');
       if (!access_token) throw new Error(h.get('error_description') || q.get('error_description') || 'Missing access token');
@@ -299,7 +509,7 @@ authRoutes.get('/auth/callback', async (c) => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Token login failed');
-      window.location.href = data.redirect_to || 'https://zuup.dev/dashboard';
+      window.location.href = data.redirect_to || '/account';
     } catch (e) {
       const el = document.getElementById('err');
       el.style.display = 'block';
@@ -346,7 +556,7 @@ authRoutes.post('/api/login', async (c) => {
   const { email, password, turnstileToken, client_id, redirect_uri, redirect_to, code_challenge, code_challenge_method } =
     (await c.req.json()) as Record<string, string | undefined>;
   if (!await verifyTurnstile(c, turnstileToken)) return c.json({ error: 'Security check failed' }, 400);
-  if (!await checkRateLimit(c, 'rl', 5, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
+  if (!await checkRateLimit(c, 'rl', 8, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
 
   if (!email || !email.includes('@') || !password || password.length < 6) {
     return c.json({ error: 'Invalid email or password format' }, 400);
@@ -391,32 +601,59 @@ authRoutes.post('/api/login', async (c) => {
 
 authRoutes.post('/api/signup', async (c) => {
   if (!c.env.SUPABASE_URL) return c.json({ error: 'SUPABASE_URL missing in worker environment' }, 500);
-  const { email, password, name, turnstileToken, client_id, redirect_uri, redirect_to } =
+  const { email, password, name, phone, turnstileToken, client_id, redirect_uri, redirect_to } =
     (await c.req.json()) as Record<string, string | undefined>;
   if (!await verifyTurnstile(c, turnstileToken)) return c.json({ error: 'Security check failed' }, 400);
-  if (!await checkRateLimit(c, 'rl', 5, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
+  if (!await checkRateLimit(c, 'rl', 8, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
 
   if (!email || !email.includes('@') || !password || password.length < 6) {
     return c.json({ error: 'Invalid email or password format (min 6 characters)' }, 400);
   }
 
+  const origin = new URL(c.req.url).origin;
+  const callbackUrl = new URL('/auth/callback', origin);
+  if (client_id) callbackUrl.searchParams.set('client_id', client_id);
+  if (redirect_uri) callbackUrl.searchParams.set('redirect_uri', redirect_uri);
+  if (redirect_to) callbackUrl.searchParams.set('redirect_to', redirect_to);
+
   const supabase = initSupabaseAnon(c.env);
+  const displayName = (name || email.split('@')[0]).trim();
   const { data, error } = await supabase.auth.signUp({
     email,
     password,
     options: {
       data: {
-        full_name: name || email.split('@')[0],
-        name: name || email.split('@')[0],
+        full_name: displayName,
+        name: displayName,
+        display_name: displayName,
+        ...(phone ? { phone } : {}),
       },
-      emailRedirectTo: redirect_uri || redirect_to || undefined,
+      emailRedirectTo: callbackUrl.toString(),
     },
   });
 
-  if (error) return c.json({ error: error.message }, 400);
+  if (error) {
+    await recordAuthLog(c, {
+      action: 'signup',
+      status: 'failed',
+      email,
+      client_id,
+      details: { error: error.message },
+    });
+    return c.json({ error: error.message }, 400);
+  }
+
+  // Supabase returns identities: [] when an already-confirmed email retries signup
+  if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+    return c.json(
+      { error: 'An account with this email already exists. Please sign in or reset your password.' },
+      409,
+    );
+  }
 
   if (!data.session) {
     await resetRateLimit(c, 'rl');
+    await recordAuthLog(c, { action: 'signup', status: 'success', email, user_id: data.user?.id, client_id });
     return c.json({
       success: true,
       requires_confirmation: true,
@@ -426,6 +663,7 @@ authRoutes.post('/api/signup', async (c) => {
 
   await setSSOCookie(c, data.session.access_token);
   await resetRateLimit(c, 'rl');
+  await recordAuthLog(c, { action: 'signup', status: 'success', email, user_id: data.user?.id, client_id });
   const responseData = await handleSSORedirect(
     c,
     client_id,
@@ -433,12 +671,315 @@ authRoutes.post('/api/signup', async (c) => {
     { session: data.session, user: data.user as unknown as Record<string, unknown> },
     redirect_to,
   );
-  return c.json({ success: true, ...responseData });
+  return c.json({ success: true, user: data.user, ...responseData });
+});
+
+// ---------------------------------------------------------------------------
+// Passkeys (WebAuthn FIDO2) Registration & Passwordless Sign In
+// ---------------------------------------------------------------------------
+
+authRoutes.get('/api/passkey/list', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  if (!c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) return c.json({ passkeys: [] });
+  const admin = initSupabaseAdmin(c.env);
+  const { data, error } = await admin
+    .from('user_passkeys')
+    .select('id, label, alg, transports, created_at, last_used_at')
+    .eq('user_id', authed.id)
+    .order('created_at', { ascending: false });
+  if (error) return c.json({ error: error.message }, 500);
+  return c.json({ passkeys: data || [] });
+});
+
+authRoutes.delete('/api/passkey/:id', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const id = c.req.param('id');
+  const admin = initSupabaseAdmin(c.env);
+  const { error } = await admin.from('user_passkeys').delete().eq('id', id).eq('user_id', authed.id);
+  if (error) return c.json({ error: error.message }, 400);
+  await recordAuthLog(c, { action: 'passkey_remove', status: 'success', email: authed.email, user_id: authed.id });
+  return c.json({ success: true });
+});
+
+authRoutes.post('/api/passkey/register/options', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required to register a passkey' }, 401);
+  if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV store unavailable' }, 500);
+
+  const rpId = getRpId(c.req.url);
+  const challengeBytes = crypto.getRandomValues(new Uint8Array(32));
+  const challenge = b64uEncode(challengeBytes);
+
+  let excludeCredentials: Array<{ id: string; type: 'public-key' }> = [];
+  if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    const admin = initSupabaseAdmin(c.env);
+    const { data: existing } = await admin.from('user_passkeys').select('id').eq('user_id', authed.id);
+    if (existing) {
+      excludeCredentials = existing.map((row) => ({ id: String(row.id), type: 'public-key' }));
+    }
+  }
+
+  await c.env.ZUUP_OAUTH.put(
+    `pk_reg_${challenge}`,
+    JSON.stringify({ user_id: authed.id, email: authed.email, rpId, created_at: Date.now() }),
+    { expirationTtl: 300 },
+  );
+
+  return c.json({
+    rp: { name: 'Zuup Auth', id: rpId },
+    user: {
+      id: b64uEncode(new TextEncoder().encode(authed.id)),
+      name: authed.email,
+      displayName: authed.name,
+    },
+    challenge,
+    pubKeyCredParams: [
+      { type: 'public-key', alg: -7 },
+      { type: 'public-key', alg: -257 },
+    ],
+    timeout: 60000,
+    attestation: 'none',
+    authenticatorSelection: {
+      residentKey: 'required',
+      requireResidentKey: true,
+      userVerification: 'preferred',
+    },
+    excludeCredentials,
+  });
+});
+
+authRoutes.post('/api/passkey/register/verify', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV store unavailable' }, 500);
+
+  const body = (await c.req.json()) as {
+    id?: string;
+    label?: string;
+    transports?: string[];
+    response?: {
+      clientDataJSON?: string;
+      attestationObject?: string;
+    };
+  };
+
+  if (!body.response?.clientDataJSON || !body.response?.attestationObject) {
+    return c.json({ error: 'Missing passkey attestation response' }, 400);
+  }
+
+  try {
+    const clientData = JSON.parse(new TextDecoder().decode(b64uDecode(body.response.clientDataJSON))) as {
+      challenge?: string;
+    };
+    const challenge = clientData.challenge || '';
+    const storedRaw = challenge ? await c.env.ZUUP_OAUTH.get(`pk_reg_${challenge}`) : null;
+    if (!storedRaw) return c.json({ error: 'Passkey registration challenge expired or invalid' }, 400);
+    await c.env.ZUUP_OAUTH.delete(`pk_reg_${challenge}`);
+
+    const stored = JSON.parse(storedRaw) as { user_id: string; email: string; rpId: string };
+    if (stored.user_id !== authed.id) {
+      return c.json({ error: 'Challenge does not belong to current user' }, 403);
+    }
+
+    const parsed = await parseRegistrationAttestation({
+      attestationObjectB64: body.response.attestationObject,
+      clientDataJsonB64: body.response.clientDataJSON,
+      expectedChallenge: challenge,
+      rpId: stored.rpId,
+    });
+
+    const credentialId = body.id || parsed.credentialId;
+    const admin = initSupabaseAdmin(c.env);
+    const label = (body.label || 'Zuup Passkey').trim().slice(0, 64);
+    const { error } = await admin.from('user_passkeys').upsert({
+      id: credentialId,
+      user_id: authed.id,
+      email: authed.email,
+      label,
+      public_key_spki: parsed.publicKeySpkiB64,
+      alg: parsed.alg,
+      counter: parsed.counter,
+      transports: Array.isArray(body.transports) ? body.transports : [],
+      last_used_at: new Date().toISOString(),
+    });
+    if (error) return c.json({ error: error.message }, 500);
+
+    await recordAuthLog(c, {
+      action: 'passkey_enroll',
+      status: 'success',
+      email: authed.email,
+      user_id: authed.id,
+      details: { label },
+    });
+
+    return c.json({ success: true, id: credentialId, label });
+  } catch (err: unknown) {
+    return c.json({ error: err instanceof Error ? err.message : 'Passkey registration failed' }, 400);
+  }
+});
+
+authRoutes.post('/api/passkey/login/options', async (c) => {
+  if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV store unavailable' }, 500);
+  const body = (await c.req.json().catch(() => ({}))) as { email?: string };
+  const email = body.email?.trim().toLowerCase() || '';
+  const rpId = getRpId(c.req.url);
+  const challenge = b64uEncode(crypto.getRandomValues(new Uint8Array(32)));
+
+  let allowCredentials: Array<{ id: string; type: 'public-key'; transports?: string[] }> = [];
+  if (email && c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    const admin = initSupabaseAdmin(c.env);
+    const { data } = await admin
+      .from('user_passkeys')
+      .select('id, transports')
+      .ilike('email', email);
+    if (data && data.length > 0) {
+      allowCredentials = data.map((row) => ({
+        id: String(row.id),
+        type: 'public-key',
+        ...(Array.isArray(row.transports) && row.transports.length > 0
+          ? { transports: row.transports as string[] }
+          : {}),
+      }));
+    }
+  }
+
+  await c.env.ZUUP_OAUTH.put(
+    `pk_auth_${challenge}`,
+    JSON.stringify({ email: email || null, rpId, created_at: Date.now() }),
+    { expirationTtl: 300 },
+  );
+
+  return c.json({
+    challenge,
+    rpId,
+    timeout: 60000,
+    userVerification: 'preferred',
+    allowCredentials,
+  });
+});
+
+authRoutes.post('/api/passkey/login/verify', async (c) => {
+  if (!c.env.ZUUP_OAUTH || !c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return c.json({ error: 'Passkey verification not configured' }, 500);
+  }
+
+  const body = (await c.req.json()) as {
+    id?: string;
+    rawId?: string;
+    client_id?: string;
+    redirect_uri?: string;
+    redirect_to?: string;
+    code_challenge?: string;
+    code_challenge_method?: string;
+    response?: {
+      clientDataJSON?: string;
+      authenticatorData?: string;
+      signature?: string;
+    };
+  };
+
+  const credentialId = body.id || body.rawId || '';
+  if (!credentialId || !body.response?.clientDataJSON || !body.response?.authenticatorData || !body.response?.signature) {
+    return c.json({ error: 'Incomplete passkey assertion payload' }, 400);
+  }
+
+  try {
+    const clientData = JSON.parse(new TextDecoder().decode(b64uDecode(body.response.clientDataJSON))) as {
+      challenge?: string;
+    };
+    const challenge = clientData.challenge || '';
+    const storedRaw = challenge ? await c.env.ZUUP_OAUTH.get(`pk_auth_${challenge}`) : null;
+    if (!storedRaw) return c.json({ error: 'Passkey login challenge expired or invalid' }, 400);
+    await c.env.ZUUP_OAUTH.delete(`pk_auth_${challenge}`);
+    const stored = JSON.parse(storedRaw) as { email: string | null; rpId: string };
+
+    const admin = initSupabaseAdmin(c.env);
+    const { data: pkRow, error: pkErr } = await admin
+      .from('user_passkeys')
+      .select('id, user_id, email, public_key_spki, alg, counter')
+      .eq('id', credentialId)
+      .maybeSingle();
+
+    if (pkErr || !pkRow) {
+      return c.json({ error: 'Passkey not registered on this account' }, 401);
+    }
+
+    const assertion = await verifyPasskeyAssertion({
+      authenticatorDataB64: body.response.authenticatorData,
+      clientDataJsonB64: body.response.clientDataJSON,
+      signatureB64: body.response.signature,
+      publicKeySpkiB64: String(pkRow.public_key_spki),
+      alg: Number(pkRow.alg ?? -7),
+      expectedChallenge: challenge,
+      rpId: stored.rpId,
+      previousCounter: Number(pkRow.counter ?? 0),
+    });
+
+    if (!assertion.verified) {
+      await recordAuthLog(c, {
+        action: 'passkey_login',
+        status: 'failed',
+        email: String(pkRow.email),
+        user_id: String(pkRow.user_id),
+        client_id: body.client_id,
+      });
+      return c.json({ error: 'Passkey signature verification failed' }, 401);
+    }
+
+    await admin
+      .from('user_passkeys')
+      .update({ counter: assertion.nextCounter, last_used_at: new Date().toISOString() })
+      .eq('id', credentialId);
+
+    // Mint a genuine Supabase session using admin generateLink + verifyOtp
+    const { data: linkData, error: linkErr } = await admin.auth.admin.generateLink({
+      type: 'magiclink',
+      email: String(pkRow.email),
+    });
+    const hashedToken = linkData?.properties?.hashed_token;
+    if (linkErr || !hashedToken) {
+      throw new Error(linkErr?.message || 'Failed to issue session from passkey');
+    }
+
+    const supabaseAnon = initSupabaseAnon(c.env);
+    const { data: sessionData, error: otpErr } = await supabaseAnon.auth.verifyOtp({
+      token_hash: hashedToken,
+      type: 'email',
+    });
+    if (otpErr || !sessionData?.session) {
+      throw new Error(otpErr?.message || 'Session exchange failed');
+    }
+
+    await setSSOCookie(c, sessionData.session.access_token);
+    await recordAuthLog(c, {
+      action: 'passkey_login',
+      status: 'success',
+      email: String(pkRow.email),
+      user_id: String(pkRow.user_id),
+      site: body.redirect_to || body.redirect_uri,
+      client_id: body.client_id,
+    });
+
+    const responseData = await handleSSORedirect(
+      c,
+      body.client_id,
+      body.redirect_uri,
+      { session: sessionData.session, user: sessionData.user as unknown as Record<string, unknown> },
+      body.redirect_to,
+      body.code_challenge,
+      body.code_challenge_method,
+    );
+    return c.json({ success: true, ...responseData });
+  } catch (err: unknown) {
+    return c.json({ error: err instanceof Error ? err.message : 'Passkey authentication failed' }, 401);
+  }
 });
 
 authRoutes.post('/api/login/passkey', async (c) => {
   const { access_token, client_id, redirect_uri, redirect_to } = (await c.req.json()) as Record<string, string | undefined>;
-  if (!access_token) return c.json({ error: 'Missing access_token' }, 400);
+  if (!access_token) return c.json({ error: 'Use WebAuthn passkey endpoints or provide access_token' }, 400);
 
   const payload = await verifyJwtWithEnv(c.env, access_token);
   if (!payload) return c.json({ error: 'Invalid token' }, 401);
@@ -458,7 +999,7 @@ authRoutes.post('/api/otp/send', async (c) => {
   if (!c.env.SUPABASE_URL) return c.json({ error: 'SUPABASE_URL missing in worker environment' }, 500);
   const { email, turnstileToken } = (await c.req.json()) as { email?: string; turnstileToken?: string };
   if (!await verifyTurnstile(c, turnstileToken)) return c.json({ error: 'Security check failed' }, 400);
-  if (!await checkRateLimit(c, 'rl', 5, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
+  if (!await checkRateLimit(c, 'rl', 8, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
   if (!email || !email.includes('@')) return c.json({ error: 'Invalid email format' }, 400);
 
   const supabase = initSupabaseAnon(c.env);
@@ -469,7 +1010,7 @@ authRoutes.post('/api/otp/send', async (c) => {
 
 authRoutes.post('/api/otp/verify', async (c) => {
   if (!c.env.SUPABASE_URL) return c.json({ error: 'SUPABASE_URL missing in worker environment' }, 500);
-  if (!await checkRateLimit(c, 'rl', 5, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
+  if (!await checkRateLimit(c, 'rl', 8, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
 
   const { email, token, client_id, redirect_uri, redirect_to } = (await c.req.json()) as Record<string, string | undefined>;
   if (!email || !email.includes('@') || !token) return c.json({ error: 'Invalid input format' }, 400);
@@ -492,48 +1033,90 @@ authRoutes.post('/api/otp/verify', async (c) => {
 
 authRoutes.post('/api/update-password', async (c) => {
   if (!c.env.SUPABASE_URL) return c.json({ error: 'SUPABASE_URL missing in worker environment' }, 500);
-  const { access_token, code, password, turnstileToken } = (await c.req.json()) as Record<string, string | undefined>;
+  const { access_token, code, token_hash, type, password, turnstileToken } =
+    (await c.req.json()) as Record<string, string | undefined>;
   if (!await verifyTurnstile(c, turnstileToken)) return c.json({ error: 'Security check failed' }, 400);
-  if (!await checkRateLimit(c, 'rl', 5, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
+  if (!await checkRateLimit(c, 'rl', 8, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
 
-  if ((!access_token && !code) || !password || password.length < 6) {
-    return c.json({ error: 'Invalid token/code or password format' }, 400);
+  if (!password || password.length < 6) {
+    return c.json({ error: 'Password must be at least 6 characters' }, 400);
   }
 
   const supabaseAnon = initSupabaseAnon(c.env);
   let userId: string | undefined;
+  let userEmail: string | undefined;
 
-  if (code) {
-    const { data, error } = await supabaseAnon.auth.exchangeCodeForSession(code);
-    if (error || !data.user) return c.json({ error: error?.message || 'Invalid code' }, 400);
+  if (token_hash) {
+    const otpType = (type === 'email' ? 'email' : 'recovery') as 'recovery' | 'email';
+    const { data, error } = await supabaseAnon.auth.verifyOtp({ token_hash, type: otpType });
+    if (error || !data.user) return c.json({ error: error?.message || 'Recovery token expired or invalid' }, 400);
     userId = data.user.id;
+    userEmail = data.user.email || undefined;
+  } else if (code) {
+    const { data, error } = await supabaseAnon.auth.exchangeCodeForSession(code);
+    if (error || !data.user) return c.json({ error: error?.message || 'Invalid or expired reset code' }, 400);
+    userId = data.user.id;
+    userEmail = data.user.email || undefined;
   } else if (access_token) {
     const { data, error } = await supabaseAnon.auth.getUser(access_token);
-    if (error || !data.user) return c.json({ error: error?.message || 'Invalid token' }, 400);
+    if (error || !data.user) return c.json({ error: error?.message || 'Invalid or expired reset session' }, 400);
     userId = data.user.id;
+    userEmail = data.user.email || undefined;
+  } else {
+    const authed = await resolveAuthenticatedUser(c);
+    if (authed) {
+      userId = authed.id;
+      userEmail = authed.email;
+    }
   }
 
-  if (!userId) return c.json({ error: 'User not resolved' }, 400);
+  if (!userId) {
+    return c.json({ error: 'Missing password recovery link or active session. Request a new reset email.' }, 400);
+  }
 
   const supabaseAdmin = initSupabaseAdmin(c.env);
   const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, { password });
   if (error) return c.json({ error: error.message }, 400);
+
+  await recordAuthLog(c, { action: 'password_update', status: 'success', user_id: userId, email: userEmail });
+  await resetRateLimit(c, 'rl');
   return c.json({ success: true });
 });
 
 authRoutes.post('/api/reset-password', async (c) => {
   if (!c.env.SUPABASE_URL) return c.json({ error: 'SUPABASE_URL missing in worker environment' }, 500);
-  const { email, turnstileToken } = (await c.req.json()) as { email?: string; turnstileToken?: string };
-  if (!await verifyTurnstile(c, turnstileToken)) return c.json({ error: 'Security check failed' }, 400);
-  if (!await checkRateLimit(c, 'rl', 5, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
+  const body = (await c.req.json()) as {
+    email?: string;
+    turnstileToken?: string;
+    redirect_to?: string;
+    client_id?: string;
+    redirect_uri?: string;
+  };
+  const email = body.email?.trim() || '';
+  if (!await verifyTurnstile(c, body.turnstileToken)) return c.json({ error: 'Security check failed' }, 400);
+  if (!await checkRateLimit(c, 'rl', 8, 900)) return c.json({ error: 'Too many attempts. Try again in 15 minutes.' }, 429);
   if (!email || !email.includes('@')) return c.json({ error: 'Invalid email format' }, 400);
 
   const supabaseAnon = initSupabaseAnon(c.env);
-  const redirectToUrl = new URL(c.req.url).origin + '/update-password';
-  const rawNext = c.req.query('redirect_to') || '';
-  const finalRedirect = rawNext ? `${redirectToUrl}?redirect_to=${encodeURIComponent(rawNext)}` : redirectToUrl;
-  const { error } = await supabaseAnon.auth.resetPasswordForEmail(email, { redirectTo: finalRedirect });
-  if (error) return c.json({ error: error.message }, 400);
+  const origin = new URL(c.req.url).origin;
+  const redirectTarget = new URL('/update-password', origin);
+  const rawNext = body.redirect_to || body.redirect_uri || c.req.query('redirect_to') || '';
+  if (rawNext) redirectTarget.searchParams.set('redirect_to', rawNext);
+  if (body.client_id) redirectTarget.searchParams.set('client_id', body.client_id);
+
+  const { error } = await supabaseAnon.auth.resetPasswordForEmail(email, {
+    redirectTo: redirectTarget.toString(),
+  });
+  if (error) {
+    await recordAuthLog(c, {
+      action: 'password_reset_request',
+      status: 'failed',
+      email,
+      details: { error: error.message },
+    });
+    return c.json({ error: error.message }, 400);
+  }
+  await recordAuthLog(c, { action: 'password_reset_request', status: 'success', email });
   return c.json({ success: true });
 });
 
