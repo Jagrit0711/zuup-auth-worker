@@ -36,6 +36,76 @@ type Bindings = {
 
 const app = new Hono<{ Bindings: Bindings }>();
 
+const TABLE_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+const escapeHtml = (value: unknown): string =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const isTrustedZuupHost = (hostname: string): boolean =>
+  hostname === 'localhost' ||
+  hostname === '127.0.0.1' ||
+  hostname === 'zuup.dev' ||
+  hostname.endsWith('.zuup.dev') ||
+  hostname.endsWith('.pages.dev');
+
+const isAllowedOrigin = (origin: string): boolean => {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    }
+    return parsed.protocol === 'https:' && isTrustedZuupHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+};
+
+const isAllowedRedirectUrl = (rawUrl: string): boolean => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    }
+    return parsed.protocol === 'https:' && isTrustedZuupHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+};
+
+const verifyJwtWithEnv = async (c: any, token: string): Promise<any | null> => {
+  if (!token || !c.env.SUPABASE_JWT_SECRET) return null;
+  try {
+    let secretKey;
+    if (c.env.SUPABASE_JWT_SECRET.trim().startsWith('{')) {
+      const jwkData = JSON.parse(c.env.SUPABASE_JWT_SECRET);
+      const jwk = jwkData.keys ? jwkData.keys[0] : jwkData;
+      secretKey = await importJWK(jwk, jwk.alg || 'HS256');
+    } else {
+      secretKey = new TextEncoder().encode(c.env.SUPABASE_JWT_SECRET);
+    }
+    const { payload } = await jwtVerify(token, secretKey);
+    return payload;
+  } catch {
+    return null;
+  }
+};
+
+const isAdminUser = (c: any, user: any): boolean => {
+  const email = ((user?.email as string) || '').trim().toLowerCase();
+  const extraAdmins = (c.env.ADMIN_EMAIL || '')
+    .split(',')
+    .map((e: string) => e.trim().toLowerCase())
+    .filter(Boolean);
+  const isOwnerEmail = email === 'jagrit@zuup.dev' || extraAdmins.includes(email);
+  const isAdminRole = user?.app_metadata?.role === 'admin';
+  return isOwnerEmail || isAdminRole;
+};
+
 // Intercept dash.auth.zuup.dev and dash.zuup.dev requests - ADMIN ONLY
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
@@ -93,7 +163,8 @@ app.use('*', secureHeaders({
 }));
 app.use('/*', cors({
   origin: (origin) => {
-    return origin || '*'; // Allow all origins to prevent CORS errors during integration
+    if (!origin) return '*';
+    return isAllowedOrigin(origin) ? origin : null;
   },
   credentials: true,
   allowHeaders: ['Content-Type', 'Authorization', 'apikey', 'x-client-info', 'Prefer', 'Content-Profile', 'Accept-Profile', 'x-supabase-api-version'],
@@ -155,13 +226,13 @@ const renderLoginUI = (error?: string, siteName: string = 'Zuup', defaultStep: s
         
         <!-- Header -->
         <div class="text-center mb-8" x-show="step === 'login' || step === 'otp_send' || step === 'otp_verify'">
-            <h2 class="text-[22px] font-bold text-white mb-2">Sign in to ${siteName}</h2>
+            <h2 class="text-[22px] font-bold text-white mb-2">Sign in to ${escapeHtml(siteName)}</h2>
             <p class="text-muted text-[15px]">Access all Zuup services with one account</p>
         </div>
 
         <div class="text-center mb-8" x-show="step === 'signup'" x-cloak>
             <h2 class="text-[22px] font-bold text-white mb-2">Create an account</h2>
-            <p class="text-muted text-[15px]">Join ${siteName} in seconds</p>
+            <p class="text-muted text-[15px]">Join ${escapeHtml(siteName)} in seconds</p>
         </div>
 
         <div class="text-center mb-8" x-show="step === 'forgot_password'" x-cloak>
@@ -169,7 +240,7 @@ const renderLoginUI = (error?: string, siteName: string = 'Zuup', defaultStep: s
             <p class="text-muted text-[15px]">We'll send you a secure link to reset it.</p>
         </div>
 
-        ${error ? `<div class="bg-red-500/10 border border-red-500/20 text-red-400 p-3 rounded-xl mb-6 text-sm font-medium text-center">${error}</div>` : ''}
+        ${error ? `<div class="bg-red-500/10 border border-red-500/20 text-red-400 p-3 rounded-xl mb-6 text-sm font-medium text-center">${escapeHtml(error)}</div>` : ''}
         
         <div x-show="errorMessage" x-text="errorMessage" x-cloak class="bg-red-500/10 border border-red-500/20 text-red-400 p-3 rounded-xl mb-6 text-sm font-medium text-center"></div>
         <div x-show="successMessage" x-text="successMessage" x-cloak class="bg-green-500/10 border border-green-500/20 text-[#33C481] p-3 rounded-xl mb-6 text-sm font-medium text-center"></div>
@@ -722,14 +793,7 @@ app.get('/login', async (c) => {
         effectiveRedirect.includes('/dash')
       );
       
-      const email = ((payload.email as string) || '').toLowerCase();
-      const isAdmin = 
-        email === 'jagrit@zuup.dev' || 
-        email.startsWith('jagrit') || 
-        email.endsWith('@zuup.dev') || 
-        (c.env.ADMIN_EMAIL && email === c.env.ADMIN_EMAIL.toLowerCase()) ||
-        (payload as any).app_metadata?.role === 'admin' ||
-        (payload as any).user_metadata?.role === 'admin';
+      const isAdmin = isAdminUser(c, payload);
 
       if (!isConsoleDest || isAdmin) {
         // Valid token, we can auto-redirect
@@ -1126,7 +1190,7 @@ app.get('/forgot-password', (c) => {
 // ==========================================
 // 🛠️ "WEIRD TECHNICAL" ROOT LANDING PAGE
 // ==========================================
-app.get('/api/health', async (c) => {
+const healthHandler = async (c: any) => {
   // Check Supabase
   let dbStatus = 'down';
   try {
@@ -1152,7 +1216,10 @@ app.get('/api/health', async (c) => {
     database: dbStatus,
     payments: paymentStatus
   });
-});
+};
+
+app.get('/api/health', healthHandler);
+app.get('/health', healthHandler);
 
 app.get('/', (c) => {
   c.header('Cache-Control', 'public, max-age=3600');
@@ -1438,13 +1505,17 @@ const recordAuthLog = async (c: any, entry: {
     id: crypto.randomUUID(),
     action: entry.action,
     status: entry.status,
+    client_name: entry.client_id || origin,
+    app_origin: origin,
     site: origin,
     client_id: entry.client_id || null,
     user_id: entry.user_id || null,
+    user_email: entry.email || null,
     email: entry.email || null,
+    ip_address: ip,
     ip,
     country,
-    details: entry.details || null,
+    details: entry.details || {},
     created_at: new Date().toISOString()
   };
 
@@ -1461,7 +1532,18 @@ const recordAuthLog = async (c: any, entry: {
   if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
     try {
       const supabaseAdmin = createClient(c.env.SUPABASE_URL, c.env.SUPABASE_SERVICE_ROLE_KEY);
-      await supabaseAdmin.from('auth_logs').insert(logItem);
+      await supabaseAdmin.from('auth_audit_logs').insert({
+        id: logItem.id,
+        client_name: logItem.client_name,
+        app_origin: logItem.app_origin,
+        action: logItem.action,
+        user_email: logItem.user_email,
+        ip_address: logItem.ip_address,
+        country: logItem.country,
+        status: logItem.status,
+        details: logItem.details,
+        created_at: logItem.created_at
+      });
     } catch (e) {}
   }
 };
@@ -1484,14 +1566,14 @@ const handleSSORedirect = async (c: any, client_id: string, redirect_uri: string
       
       // MOCK FOR LOCAL DEV
       if (!clientDataStr && !c.env.TURNSTILE_SECRET_KEY) {
-          clientDataStr = JSON.stringify({ allowed_origins: ['*'] });
+          clientDataStr = JSON.stringify({ allowed_origins: ['http://localhost:3000', 'http://localhost:5173'] });
       }
 
       if (clientDataStr) {
         try {
           const clientData = JSON.parse(clientDataStr);
           const origin = new URL(targetUri).origin;
-          if (clientData.allowed_origins.includes(origin) || clientData.allowed_origins.includes('*')) {
+          if (Array.isArray(clientData.allowed_origins) && clientData.allowed_origins.includes(origin)) {
             isAllowed = true;
           }
         } catch (e) {
@@ -1500,14 +1582,10 @@ const handleSSORedirect = async (c: any, client_id: string, redirect_uri: string
       }
     }
 
-    // Auto-allow trusted origins (localhost, 127.0.0.1, *.zuup.dev, *.vercel.app)
-    try {
-      const urlObj = new URL(targetUri);
-      const hostname = urlObj.hostname;
-      if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === 'zuup.dev' || hostname.endsWith('.zuup.dev') || hostname.endsWith('.vercel.app')) {
-        isAllowed = true;
-      }
-    } catch (e) {}
+    // Auto-allow trusted Zuup origins (localhost, 127.0.0.1, zuup.dev, *.zuup.dev, *.pages.dev)
+    if (isAllowedRedirectUrl(targetUri)) {
+      isAllowed = true;
+    }
 
     if (isAllowed) {
       if (client_id) {
@@ -1795,13 +1873,13 @@ app.get('/kyc', async (c) => {
             </div>
             <h2 class="text-2xl font-bold gradient-text tracking-tight mb-2">Identity Verified</h2>
             <p class="text-sm text-zinc-400 leading-relaxed px-4">
-                You are verified as <strong class="text-white">${kycData.verified_name}</strong>.
+                You are verified as <strong class="text-white">${escapeHtml(kycData.verified_name)}</strong>.
             </p>
         </div>
 
         <div class="bg-white/5 border border-white/10 rounded-2xl p-5 mb-8">
             <p class="text-[13px] text-zinc-300 leading-relaxed mb-3">
-                <span class="font-semibold text-white">${clientName}</span> is requesting to verify your identity status.
+                <span class="font-semibold text-white">${escapeHtml(clientName)}</span> is requesting to verify your identity status.
             </p>
             <div class="flex items-start gap-3 mt-4 pt-4 border-t border-white/10">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-zinc-500 mt-0.5 shrink-0">
@@ -1828,9 +1906,9 @@ app.get('/kyc', async (c) => {
                 document.getElementById('btnLoader').style.display = 'inline-block';
                 document.getElementById('btnText').innerText = 'Redirecting...';
                 
-                const url = new URL('${redirectUri}');
+                const url = new URL(${JSON.stringify(redirectUri)});
                 url.searchParams.set('kyc_status', 'verified');
-                url.searchParams.set('kyc_name', '${kycData.verified_name}');
+                url.searchParams.set('kyc_name', ${JSON.stringify(kycData.verified_name || '')});
                 window.location.href = url.toString();
             }
         </script>
@@ -1839,7 +1917,7 @@ app.get('/kyc', async (c) => {
         <div class="mb-6">
             <h2 class="text-2xl font-bold gradient-text tracking-tight mb-2">Verify your Identity</h2>
             <p class="text-[14px] text-zinc-400 leading-relaxed">
-                <span class="font-semibold text-white">${clientName}</span> requires government identity verification to proceed.
+                <span class="font-semibold text-white">${escapeHtml(clientName)}</span> requires government identity verification to proceed.
             </p>
         </div>
 
@@ -2037,7 +2115,10 @@ app.get('/api/me', async (c) => {
 app.get('/api/logout', (c) => {
   deleteCookie(c, '__Secure-zuup_session', { path: '/', secure: true });
   deleteCookie(c, '__Secure-zuup_fingerprint', { path: '/', secure: true });
-  const redirectTo = c.req.query('redirect_to') || 'https://zuup.dev';
+  const rawRedirect = c.req.query('redirect_to') || '';
+  const redirectTo = rawRedirect && (rawRedirect.startsWith('/') || isAllowedRedirectUrl(rawRedirect))
+    ? rawRedirect
+    : 'https://zuup.dev';
   return c.redirect(redirectTo);
 });
 
@@ -2444,7 +2525,9 @@ app.get('/pay', async (c) => {
   
   const session = JSON.parse(sessionDataStr);
   if (session.status === 'paid') {
-    return c.html(`<h1>Payment already completed.</h1><p><a href="${session.redirect_url}?payment_session=${sessionId}">Click here to return</a></p>`);
+    const returnUrl = new URL(session.redirect_url);
+    returnUrl.searchParams.set('payment_session', sessionId);
+    return c.html(`<h1>Payment already completed.</h1><p><a href="${escapeHtml(returnUrl.toString())}">Click here to return</a></p>`);
   }
   
   // Render Payment Portal HTML
@@ -2454,7 +2537,7 @@ app.get('/pay', async (c) => {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${session.site_name} | Secure Checkout</title>
+    <title>${escapeHtml(session.site_name)} | Secure Checkout</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
@@ -2497,7 +2580,7 @@ app.get('/pay', async (c) => {
         <div class="absolute -bottom-24 -left-24 w-48 h-48 bg-primary/10 rounded-full blur-[60px] pointer-events-none"></div>
         
         <h1 class="text-xl sm:text-2xl font-semibold mb-2 text-text">
-            <span class="text-primary font-bold">${session.site_name}</span> is requesting a payment. Please review it below.
+            <span class="text-primary font-bold">${escapeHtml(session.site_name)}</span> is requesting a payment. Please review it below.
         </h1>
         
         <p id="security-badge" class="text-xs sm:text-sm font-medium px-3 py-1 bg-success/10 text-success rounded-full inline-flex items-center gap-1.5 mb-8 hidden">
@@ -2510,7 +2593,7 @@ app.get('/pay', async (c) => {
                 <span class="text-muted text-4xl">₹</span> ${(session.amount / 100).toLocaleString()}
             </p>
             <p class="mt-4 text-sm text-muted">
-                Payment for <span class="text-white font-medium">(given by ${session.site_name})</span>
+                Payment for <span class="text-white font-medium">(given by ${escapeHtml(session.site_name)})</span>
             </p>
         </div>
         
@@ -2525,7 +2608,8 @@ app.get('/pay', async (c) => {
     
     <script>
         // Check if the requesting domain is a zuup subdomain
-        const redirectUrl = new URL("${session.redirect_url}");
+        const rawRedirectUrl = ${JSON.stringify(session.redirect_url)};
+        const redirectUrl = new URL(rawRedirectUrl);
         if (redirectUrl.hostname.endsWith('zuup.dev')) {
             document.getElementById('security-badge').classList.remove('hidden');
         }
@@ -2544,8 +2628,8 @@ app.get('/pay', async (c) => {
 
         document.getElementById('cancel-btn').onclick = function(e) {
             e.preventDefault();
-            const url = new URL("${session.redirect_url}");
-            url.searchParams.set("payment_session", "${sessionId}");
+            const url = new URL(rawRedirectUrl);
+            url.searchParams.set("payment_session", ${JSON.stringify(sessionId)});
             url.searchParams.set("status", "cancelled");
             handleRedirect(url.toString(), 'cancelled');
         };
@@ -2554,12 +2638,12 @@ app.get('/pay', async (c) => {
             e.preventDefault();
             
             const rzp = new window.Razorpay({
-                key: "${c.env.RAZORPAY_KEY_ID}",
-                amount: ${session.amount},
+                key: ${JSON.stringify(c.env.RAZORPAY_KEY_ID || '')},
+                amount: ${Number(session.amount) || 0},
                 currency: "INR",
-                name: "${session.site_name}",
+                name: ${JSON.stringify(session.site_name || 'Zuup')},
                 description: "Secure Checkout",
-                order_id: "${session.orderId}",
+                order_id: ${JSON.stringify(session.orderId || '')},
                 handler: async function (response) {
                     document.getElementById('pay-btn').innerHTML = '<svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-white inline" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg> Verifying...';
                     document.getElementById('pay-btn').disabled = true;
@@ -2569,7 +2653,7 @@ app.get('/pay', async (c) => {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
-                                session_id: "${sessionId}",
+                                session_id: ${JSON.stringify(sessionId)},
                                 razorpay_order_id: response.razorpay_order_id,
                                 razorpay_payment_id: response.razorpay_payment_id,
                                 razorpay_signature: response.razorpay_signature
@@ -2593,16 +2677,16 @@ app.get('/pay', async (c) => {
                 theme: { color: "#F04F67" },
                 modal: {
                     ondismiss: function() {
-                        const url = new URL("${session.redirect_url}");
-                        url.searchParams.set("payment_session", "${sessionId}");
+                        const url = new URL(rawRedirectUrl);
+                        url.searchParams.set("payment_session", ${JSON.stringify(sessionId)});
                         url.searchParams.set("status", "cancelled");
                         handleRedirect(url.toString(), 'cancelled');
                     }
                 }
             });
             rzp.on('payment.failed', function (response){
-                const url = new URL("${session.redirect_url}");
-                url.searchParams.set("payment_session", "${sessionId}");
+                const url = new URL(rawRedirectUrl);
+                url.searchParams.set("payment_session", ${JSON.stringify(sessionId)});
                 url.searchParams.set("status", "failed");
                 handleRedirect(url.toString(), 'failed');
             });
@@ -2713,14 +2797,16 @@ app.post('/api/payments/verify-redirect', async (c) => {
 
   return c.html(`
     <script>
+      const finalRedirectUrl = ${JSON.stringify(finalRedirectUrl)};
+      const targetOrigin = new URL(${JSON.stringify(session.redirect_url)}).origin;
       try {
         if (window.opener && !window.opener.closed) {
-          window.opener.postMessage({ type: 'ZUUP_PAYMENT', status: '${status}', url: "${finalRedirectUrl}" }, new URL("${session.redirect_url}").origin);
+          window.opener.postMessage({ type: 'ZUUP_PAYMENT', status: ${JSON.stringify(status)}, url: finalRedirectUrl }, targetOrigin);
           window.close();
         }
       } catch(e) {}
       // If we are not in a popup, redirect the main window
-      window.location.href = "${finalRedirectUrl}";
+      window.location.href = finalRedirectUrl;
     </script>
     <p>Processing payment... please wait.</p>
   `);
@@ -2839,323 +2925,6 @@ function renderAdminUI() {
     return renderSuperAdminDashboard();
 }
 
-function _legacyAdminUI() {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Zuup Admin Dashboard</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        background: '#16171D',
-                        card: '#1C1D26',
-                        input: '#232530',
-                        border: '#2C2E3A',
-                        primary: '#F04F67',
-                        primaryHover: '#D63D5C',
-                        muted: '#8F91A3'
-                    }
-                }
-            }
-        }
-    </script>
-    <style>
-        body { font-family: 'Inter', sans-serif; background-color: #16171D; color: white; }
-        [x-cloak] { display: none !important; }
-        
-        /* Custom scrollbar for dark mode */
-        ::-webkit-scrollbar { width: 8px; height: 8px; }
-        ::-webkit-scrollbar-track { background: #16171D; }
-        ::-webkit-scrollbar-thumb { background: #2C2E3A; border-radius: 4px; }
-        ::-webkit-scrollbar-thumb:hover { background: #8F91A3; }
-    </style>
-    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
-</head>
-<body class="min-h-screen flex text-white overflow-hidden" x-data="adminApp()">
-
-    <!-- Sidebar -->
-    <aside class="w-64 bg-card border-r border-border flex flex-col h-screen flex-shrink-0">
-        <div class="p-6 border-b border-border flex items-center gap-3">
-            <img src="https://zuup.dev/lovable-uploads/b44b8051-6117-4b37-999d-014c4c33dd13.png" alt="Zuup" class="w-8 h-8 object-contain">
-            <span class="font-bold text-xl tracking-tight">Zuup <span class="text-primary font-normal">Admin</span></span>
-        </div>
-        
-        <nav class="flex-1 p-4 space-y-2 overflow-y-auto">
-            <button @click="currentTab = 'users'" :class="currentTab === 'users' ? 'bg-primary/10 text-primary border-primary/20' : 'text-muted hover:bg-input hover:text-white border-transparent'" class="w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all border font-medium text-sm">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-                Users & Profiles
-            </button>
-            <button @click="currentTab = 'payments'" :class="currentTab === 'payments' ? 'bg-primary/10 text-primary border-primary/20' : 'text-muted hover:bg-input hover:text-white border-transparent'" class="w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all border font-medium text-sm">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
-                Payments
-            </button>
-            <button @click="currentTab = 'logs'" :class="currentTab === 'logs' ? 'bg-primary/10 text-primary border-primary/20' : 'text-muted hover:bg-input hover:text-white border-transparent'" class="w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all border font-medium text-sm">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
-                System Activity
-            </button>
-        </nav>
-        
-        <div class="p-4 border-t border-border">
-            <button @click="logout" class="w-full flex items-center justify-center gap-2 px-4 py-3 bg-input hover:bg-border text-white rounded-xl text-sm font-medium transition-colors">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
-                Sign Out
-            </button>
-        </div>
-    </aside>
-
-    <!-- Main Content -->
-    <main class="flex-1 flex flex-col h-screen overflow-hidden bg-background">
-        <!-- Topbar -->
-        <header class="h-20 border-b border-border flex items-center justify-between px-8 bg-background flex-shrink-0">
-            <div>
-                <h1 class="text-xl font-semibold text-white capitalize" x-text="currentTab"></h1>
-                <p class="text-sm text-muted">Manage Zuup Auth Data</p>
-            </div>
-            
-            <div class="flex items-center gap-4">
-                <div class="relative">
-                    <svg class="absolute left-3 top-1/2 -translate-y-1/2 text-muted" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                    <input type="text" x-model="searchQuery" placeholder="Search..." class="pl-10 pr-4 py-2 bg-input border border-border rounded-xl text-sm text-white focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/30 w-64 transition-all">
-                </div>
-                <button @click="fetchData" class="p-2 bg-input hover:bg-border rounded-xl text-muted hover:text-white transition-colors" title="Refresh">
-                    <svg :class="{'animate-spin text-primary': loading}" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                </button>
-            </div>
-        </header>
-        
-        <!-- Error Banner -->
-        <div x-show="error" x-cloak class="mx-8 mt-6 p-4 bg-red-500/10 border border-red-500/20 rounded-xl flex items-start gap-3">
-            <svg class="text-red-400 mt-0.5 flex-shrink-0" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
-            <div class="text-sm text-red-400" x-text="error"></div>
-        </div>
-
-        <!-- Content Area -->
-        <div class="flex-1 overflow-auto p-8">
-            
-            <!-- Users Tab -->
-            <div x-show="currentTab === 'users'" x-cloak class="bg-card border border-border rounded-2xl overflow-hidden shadow-xl">
-                <table class="w-full text-left text-sm whitespace-nowrap">
-                    <thead class="bg-input/50 text-muted uppercase text-xs tracking-wider border-b border-border">
-                        <tr>
-                            <th class="px-6 py-4 font-medium">Profile</th>
-                            <th class="px-6 py-4 font-medium">Username</th>
-                            <th class="px-6 py-4 font-medium">Contact</th>
-                            <th class="px-6 py-4 font-medium">Joined</th>
-                            <th class="px-6 py-4 text-right font-medium">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-border">
-                        <template x-for="user in filteredUsers" :key="user.id">
-                            <tr class="hover:bg-input/30 transition-colors">
-                                <td class="px-6 py-4">
-                                    <div class="flex items-center gap-3">
-                                        <template x-if="user.user_metadata?.avatar_url">
-                                            <img :src="user.user_metadata.avatar_url" class="w-10 h-10 rounded-full object-cover border border-border">
-                                        </template>
-                                        <template x-if="!user.user_metadata?.avatar_url">
-                                            <div class="w-10 h-10 rounded-full bg-input flex items-center justify-center text-muted border border-border font-bold" x-text="(user.user_metadata?.full_name || 'U').charAt(0).toUpperCase()"></div>
-                                        </template>
-                                        <div>
-                                            <div class="font-semibold text-white" x-text="user.user_metadata?.full_name || 'Anonymous'"></div>
-                                            <div class="text-xs text-muted" x-text="user.id.substring(0,8) + '...'"></div>
-                                        </div>
-                                    </div>
-                                </td>
-                                <td class="px-6 py-4">
-                                    <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary/10 text-primary text-xs font-medium border border-primary/20" x-text="'@' + (user.user_metadata?.username || 'unknown')"></div>
-                                </td>
-                                <td class="px-6 py-4">
-                                    <div class="text-white" x-text="user.email"></div>
-                                    <div class="text-xs text-muted mt-0.5" x-text="user.user_metadata?.mobile || 'No mobile'"></div>
-                                </td>
-                                <td class="px-6 py-4 text-muted" x-text="new Date(user.created_at).toLocaleDateString()"></td>
-                                <td class="px-6 py-4 text-right">
-                                    <button @click="openUserModal(user)" class="text-primary hover:text-white transition-colors text-sm font-medium">View Details</button>
-                                </td>
-                            </tr>
-                        </template>
-                        <tr x-show="filteredUsers.length === 0 && !loading">
-                            <td colspan="5" class="px-6 py-12 text-center text-muted">
-                                No users found matching your search.
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-
-            <!-- Payments Tab -->
-            <div x-show="currentTab === 'payments'" x-cloak>
-                <div class="bg-card border border-border rounded-2xl p-12 text-center shadow-xl">
-                    <div class="w-16 h-16 bg-input rounded-2xl flex items-center justify-center mx-auto mb-4 border border-border">
-                        <svg class="text-muted" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">Payment History</h3>
-                    <p class="text-muted text-sm max-w-md mx-auto">Payment integrations and logs are either empty or under construction. Check user profiles for specific payment metadata.</p>
-                </div>
-            </div>
-
-            <!-- Logs Tab -->
-            <div x-show="currentTab === 'logs'" x-cloak>
-                <div class="bg-card border border-border rounded-2xl p-12 text-center shadow-xl">
-                    <div class="w-16 h-16 bg-input rounded-2xl flex items-center justify-center mx-auto mb-4 border border-border">
-                        <svg class="text-muted" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
-                    </div>
-                    <h3 class="text-lg font-semibold text-white mb-2">System Activity Logs</h3>
-                    <p class="text-muted text-sm max-w-md mx-auto">JYC and Auth activity logs will appear here once connected to the primary data streams.</p>
-                </div>
-            </div>
-
-        </div>
-    </main>
-
-    <!-- User Details Slide-over -->
-    <div x-show="selectedUser" x-cloak class="fixed inset-0 z-50 flex justify-end">
-        <div class="absolute inset-0 bg-background/80 backdrop-blur-sm" @click="selectedUser = null" x-transition.opacity></div>
-        
-        <div class="relative w-[480px] bg-card h-full border-l border-border shadow-2xl flex flex-col" 
-             x-transition:enter="transition ease-out duration-300"
-             x-transition:enter-start="translate-x-full"
-             x-transition:enter-end="translate-x-0"
-             x-transition:leave="transition ease-in duration-200"
-             x-transition:leave-start="translate-x-0"
-             x-transition:leave-end="translate-x-full">
-            
-            <div class="p-6 border-b border-border flex items-center justify-between bg-input/30">
-                <h2 class="text-lg font-semibold text-white">User Profile</h2>
-                <button @click="selectedUser = null" class="text-muted hover:text-white transition-colors p-1 bg-input rounded-md border border-border">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                </button>
-            </div>
-            
-            <div class="flex-1 overflow-y-auto p-6" x-if="selectedUser">
-                <!-- Header -->
-                <div class="flex items-center gap-5 mb-8">
-                    <template x-if="selectedUser.user_metadata?.avatar_url">
-                        <img :src="selectedUser.user_metadata.avatar_url" class="w-20 h-20 rounded-2xl object-cover border-2 border-border shadow-lg">
-                    </template>
-                    <template x-if="!selectedUser.user_metadata?.avatar_url">
-                        <div class="w-20 h-20 rounded-2xl bg-input flex items-center justify-center text-muted border-2 border-border shadow-lg text-2xl font-bold" x-text="(selectedUser.user_metadata?.full_name || 'U').charAt(0).toUpperCase()"></div>
-                    </template>
-                    <div>
-                        <h3 class="text-xl font-bold text-white mb-1" x-text="selectedUser.user_metadata?.full_name || 'No Name'"></h3>
-                        <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary/10 text-primary text-xs font-medium border border-primary/20 mb-2" x-text="'@' + (selectedUser.user_metadata?.username || 'unknown')"></div>
-                        <div class="text-xs text-muted" x-text="'ID: ' + selectedUser.id"></div>
-                    </div>
-                </div>
-
-                <!-- Tabs in profile -->
-                <div class="flex border-b border-border mb-6">
-                    <button class="px-4 py-2 border-b-2 border-primary text-primary font-medium text-sm">Identity & Metadata</button>
-                    <button class="px-4 py-2 border-b-2 border-transparent text-muted hover:text-white font-medium text-sm transition-colors cursor-not-allowed opacity-50">Logs & Payments</button>
-                </div>
-
-                <!-- Info Grid -->
-                <div class="space-y-5">
-                    <div class="bg-input/50 rounded-xl p-4 border border-border">
-                        <div class="text-xs text-muted uppercase tracking-wider font-semibold mb-1">Email Address</div>
-                        <div class="text-sm text-white font-medium" x-text="selectedUser.email"></div>
-                    </div>
-                    <div class="bg-input/50 rounded-xl p-4 border border-border">
-                        <div class="text-xs text-muted uppercase tracking-wider font-semibold mb-1">Mobile Number</div>
-                        <div class="text-sm text-white font-medium" x-text="selectedUser.user_metadata?.mobile || 'Not provided'"></div>
-                    </div>
-                    <div class="bg-input/50 rounded-xl p-4 border border-border">
-                        <div class="text-xs text-muted uppercase tracking-wider font-semibold mb-1">Date of Birth</div>
-                        <div class="text-sm text-white font-medium" x-text="selectedUser.user_metadata?.dob || 'Not provided'"></div>
-                    </div>
-                    <div class="bg-input/50 rounded-xl p-4 border border-border">
-                        <div class="text-xs text-muted uppercase tracking-wider font-semibold mb-1">Address</div>
-                        <div class="text-sm text-white font-medium" x-text="selectedUser.user_metadata?.address || 'Not provided'"></div>
-                    </div>
-                    <div class="bg-input/50 rounded-xl p-4 border border-border">
-                        <div class="text-xs text-muted uppercase tracking-wider font-semibold mb-1">School / Organization</div>
-                        <div class="text-sm text-white font-medium" x-text="selectedUser.user_metadata?.school || 'Not provided'"></div>
-                    </div>
-                    
-                    <div class="mt-8 pt-6 border-t border-border">
-                        <h4 class="text-sm font-semibold text-white mb-3">Raw Metadata (JSON)</h4>
-                        <pre class="bg-[#111216] p-4 rounded-xl text-xs text-muted overflow-x-auto border border-border" x-text="JSON.stringify(selectedUser.user_metadata, null, 2)"></pre>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        document.addEventListener('alpine:init', () => {
-            Alpine.data('adminApp', () => ({
-                currentTab: 'users',
-                loading: false,
-                error: null,
-                searchQuery: '',
-                users: [],
-                selectedUser: null,
-                
-                get filteredUsers() {
-                    if (!this.searchQuery) return this.users;
-                    const q = this.searchQuery.toLowerCase();
-                    return this.users.filter(u => 
-                        (u.email && u.email.toLowerCase().includes(q)) ||
-                        (u.user_metadata?.full_name && u.user_metadata.full_name.toLowerCase().includes(q)) ||
-                        (u.user_metadata?.username && u.user_metadata.username.toLowerCase().includes(q)) ||
-                        (u.user_metadata?.mobile && String(u.user_metadata.mobile).includes(q))
-                    );
-                },
-
-                async init() {
-                    const params = new URLSearchParams(window.location.search);
-                    const t = params.get('token');
-                    if (t) {
-                        localStorage.setItem('admin_token', t);
-                        window.history.replaceState({}, document.title, window.location.pathname);
-                    }
-                    await this.fetchData();
-                },
-
-                async fetchData() {
-                    this.loading = true;
-                    this.error = null;
-                    try {
-                        const token = localStorage.getItem('admin_token');
-                        const headers = token ? { 'Authorization': 'Bearer ' + token } : {};
-                        const res = await fetch('/api/admin/users', { headers });
-                        if (!res.ok) {
-                            // If forbidden, they probably aren't authenticated
-                            if (res.status === 401 || res.status === 403) {
-                                window.location.href = '/login?redirect_to=' + encodeURIComponent(window.location.href);
-                                return;
-                            }
-                            throw new Error('Failed to fetch data');
-                        }
-                        const data = await res.json();
-                        this.users = data.users || [];
-                    } catch (e) {
-                        this.error = e.message;
-                    } finally {
-                        this.loading = false;
-                    }
-                },
-
-                openUserModal(user) {
-                    this.selectedUser = user;
-                },
-                
-                async logout() {
-                    localStorage.removeItem('admin_token');
-                    window.location.href = '/api/logout?redirect_to=/login';
-                }
-            }));
-        });
-    </script>
-</body>
-</html>`;
-}
-
 // ==========================================
 // SUPER ADMIN DASHBOARD API (dash.auth.zuup.dev)
 // ==========================================
@@ -3200,16 +2969,7 @@ async function verifyAdminAccess(c: any): Promise<boolean> {
     const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(token);
     if (authError || !authData?.user) return false;
 
-    const user = authData.user;
-    const email = (user.email || '').toLowerCase();
-    const isOwnerEmail = 
-      email === 'jagrit@zuup.dev' || 
-      email.startsWith('jagrit') || 
-      email.endsWith('@zuup.dev') || 
-      (c.env.ADMIN_EMAIL && email === c.env.ADMIN_EMAIL.toLowerCase());
-    const isAdminRole = user.app_metadata?.role === 'admin' || user.user_metadata?.role === 'admin';
-
-    if (isOwnerEmail || isAdminRole) {
+    if (isAdminUser(c, authData.user)) {
       if (queryToken && !sessionCookie) {
         await setSSOCookie(c, queryToken);
       }
@@ -3418,7 +3178,7 @@ app.post('/api/admin/payments/create-link', async (c) => {
           email: !!body.customer_email
         },
         reminder_enable: true,
-        callback_url: 'https://auth.zuup.dev/payments/verify-redirect',
+        callback_url: 'https://auth.zuup.dev/api/payments/verify-redirect',
         callback_method: 'get'
       })
     });
@@ -3514,7 +3274,8 @@ app.get('/api/admin/users', async (c) => {
 
 app.post('/api/admin/users/create', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const { email, password, name, phone } = await c.req.json();
+  const { email, password, name, full_name, phone, role } = await c.req.json();
+  const displayName = full_name || name;
 
   if (!email || !password) {
     return c.json({ error: 'Email and password are required' }, 400);
@@ -3527,9 +3288,10 @@ app.post('/api/admin/users/create', async (c) => {
       password,
       email_confirm: true,
       phone: phone || undefined,
+      app_metadata: role === 'admin' ? { role: 'admin' } : undefined,
       user_metadata: {
-        name: name || undefined,
-        full_name: name || undefined
+        name: displayName || undefined,
+        full_name: displayName || undefined
       }
     });
 
@@ -3542,9 +3304,10 @@ app.post('/api/admin/users/create', async (c) => {
 
 app.post('/api/admin/users/update-password', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const { userId, password, send_email, email } = await c.req.json();
+  const { userId, user_id, password, send_email, email } = await c.req.json();
+  const targetUserId = userId || user_id;
 
-  if (!userId && !email) {
+  if (!targetUserId && !email) {
     return c.json({ error: 'User ID or email is required' }, 400);
   }
 
@@ -3553,14 +3316,14 @@ app.post('/api/admin/users/update-password', async (c) => {
 
     if (send_email && email) {
       const { error } = await supabaseAdmin.auth.resetPasswordForEmail(email, {
-        redirectTo: 'https://auth.zuup.dev/reset-password'
+        redirectTo: 'https://auth.zuup.dev/update-password'
       });
       if (error) throw error;
       return c.json({ success: true, message: 'Password reset email dispatched successfully' });
     }
 
-    if (password && userId) {
-      const { data, error } = await supabaseAdmin.auth.admin.updateUserById(userId, {
+    if (password && targetUserId) {
+      const { data, error } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
         password: password
       });
       if (error) throw error;
@@ -3710,15 +3473,20 @@ app.get('/api/admin/tables', async (c) => {
   return c.json({ tables: defaultTables });
 });
 
-// Browse table rows
-app.get('/api/admin/tables/data', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const table = c.req.query('table');
-  const limit = Math.min(Number(c.req.query('limit')) || 50, 200);
-  const offset = Number(c.req.query('offset')) || 0;
-  const order = c.req.query('order') || 'created_at.desc';
+// Browse table rows (supports both GET query params and POST JSON payload)
+async function queryTableRows(c: any, params: { table?: string; limit?: number; offset?: number; page?: number; sortBy?: string; ascending?: boolean; order?: string }) {
+  const table = params.table;
+  if (!table || !TABLE_IDENT_RE.test(table)) {
+    return c.json({ error: 'Valid table identifier required' }, 400);
+  }
 
-  if (!table) return c.json({ error: 'Table parameter required' }, 400);
+  const limit = Math.min(Math.max(Number(params.limit) || 50, 1), 200);
+  const page = Math.max(Number(params.page) || 1, 1);
+  const offset = params.offset !== undefined ? Math.max(Number(params.offset) || 0, 0) : (page - 1) * limit;
+  let order = params.order || '';
+  if (!order && params.sortBy && TABLE_IDENT_RE.test(params.sortBy)) {
+    order = `${params.sortBy}.${params.ascending ? 'asc' : 'desc'}`;
+  }
 
   try {
     const tableUrl = new URL(`/rest/v1/${table}`, c.env.SUPABASE_URL);
@@ -3744,17 +3512,38 @@ app.get('/api/admin/tables/data', async (c) => {
     }
 
     const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-    return c.json({ rows, count: totalCount ?? rows.length, columns });
+    const total = Number.isFinite(totalCount) ? totalCount! : rows.length;
+    return c.json({ rows, count: total, total, columns });
   } catch (e: any) {
     return c.json({ error: e.message || 'Error querying table' }, 500);
   }
+}
+
+app.get('/api/admin/tables/data', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  return queryTableRows(c, {
+    table: c.req.query('table'),
+    limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
+    offset: c.req.query('offset') ? Number(c.req.query('offset')) : undefined,
+    order: c.req.query('order') || 'created_at.desc'
+  });
+});
+
+app.post('/api/admin/tables/data', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const body = await c.req.json();
+  return queryTableRows(c, body);
 });
 
 // Insert row into table
 app.post('/api/admin/tables/insert', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const { table, record } = await c.req.json();
-  if (!table || !record) return c.json({ error: 'Table and record are required' }, 400);
+  const body = await c.req.json();
+  const table = body.table;
+  const record = body.record || body.row;
+  if (!table || !TABLE_IDENT_RE.test(table) || !record) {
+    return c.json({ error: 'Valid table and record are required' }, 400);
+  }
 
   try {
     const tableUrl = new URL(`/rest/v1/${table}`, c.env.SUPABASE_URL);
@@ -3780,8 +3569,12 @@ app.post('/api/admin/tables/insert', async (c) => {
 // Update row in table
 app.post('/api/admin/tables/update', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const { table, primaryKey, primaryKeyValue, data } = await c.req.json();
-  if (!table || !primaryKey || primaryKeyValue === undefined || !data) {
+  const body = await c.req.json();
+  const table = body.table;
+  const primaryKey = body.primaryKey || 'id';
+  const primaryKeyValue = body.primaryKeyValue !== undefined ? body.primaryKeyValue : body.id;
+  const data = body.data;
+  if (!table || !TABLE_IDENT_RE.test(table) || !TABLE_IDENT_RE.test(primaryKey) || primaryKeyValue === undefined || !data) {
     return c.json({ error: 'Missing required parameters for update' }, 400);
   }
 
@@ -3811,8 +3604,11 @@ app.post('/api/admin/tables/update', async (c) => {
 // Delete row from table
 app.post('/api/admin/tables/delete', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const { table, primaryKey, primaryKeyValue } = await c.req.json();
-  if (!table || !primaryKey || primaryKeyValue === undefined) {
+  const body = await c.req.json();
+  const table = body.table;
+  const primaryKey = body.primaryKey || 'id';
+  const primaryKeyValue = body.primaryKeyValue !== undefined ? body.primaryKeyValue : body.id;
+  if (!table || !TABLE_IDENT_RE.test(table) || !TABLE_IDENT_RE.test(primaryKey) || primaryKeyValue === undefined) {
     return c.json({ error: 'Missing parameters for delete' }, 400);
   }
 
@@ -3889,9 +3685,12 @@ app.post('/api/admin/sql', async (c) => {
     }
   } catch {}
 
+  const setupSql = "CREATE OR REPLACE FUNCTION exec_sql(query text) RETURNS json LANGUAGE plpgsql SECURITY DEFINER AS $$ DECLARE result json; BEGIN EXECUTE 'SELECT json_agg(t) FROM (' || query || ') t' INTO result; RETURN coalesce(result, '[]'::json); END; $$;";
   return c.json({
     success: false,
-    error: 'Direct SQL execution requires the standard Supabase exec_sql RPC helper or pg/query endpoint. To enable 1-click execution for custom SQL, run this once in your Supabase SQL editor: \nCREATE OR REPLACE FUNCTION exec_sql(query text) RETURNS json LANGUAGE plpgsql SECURITY DEFINER AS $$ DECLARE result json; BEGIN EXECUTE \'SELECT json_agg(t) FROM (\' || query || \') t\' INTO result; RETURN coalesce(result, \'[]\'::json); END; $$;',
+    install_needed: true,
+    setup_sql: setupSql,
+    error: 'Direct SQL execution requires the standard Supabase exec_sql RPC helper or pg/query endpoint.',
     rows: []
   }, 400);
 });
@@ -4027,7 +3826,7 @@ app.all('/*', async (c) => {
       isAuthorized = true;
     }
 
-    // Condition 2: Has a valid JWT (Authorization Bearer or Cookie)
+    // Condition 2: Has a verified JWT (Authorization Bearer or Cookie)
     if (!isAuthorized) {
       const { getCookie } = await import('hono/cookie');
       let token = getCookie(c, '__Secure-zuup_session');
@@ -4035,10 +3834,11 @@ app.all('/*', async (c) => {
       if (authHeader && authHeader.startsWith('Bearer ')) {
         token = authHeader.split(' ')[1];
       }
-      if (token && token.split('.').length === 3) {
-        // Technically we just check if a token is present, assuming Supabase handles the actual JWT validation on the backend.
-        // For a stricter check, we could call getUser() here, but that adds latency to every settings request.
-        isAuthorized = true; 
+      if (token) {
+        const verified = await verifyJwtWithEnv(c, token);
+        if (verified) {
+          isAuthorized = true;
+        }
       }
     }
 
@@ -4102,6 +3902,3 @@ app.all('/*', async (c) => {
 });
 
 export default app;
-
-
-app.get('/test-url', c => c.text(c.req.url));
