@@ -64,8 +64,8 @@ code, pre, .mono { font-family: var(--mono); }
   cursor: pointer; white-space: nowrap; transition: background-color 140ms, border-color 140ms, transform 80ms;
 }
 .btn:active { transform: translateY(1px) scale(0.985); }
-.btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.btn-primary:hover { background: #34d399; }
+.btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); box-shadow: 0 0 20px rgba(255, 61, 127, 0.22); }
+.btn-primary:hover { background: var(--accent-hover); }
 .btn-secondary { background: var(--surface-2); color: var(--ink); border-color: var(--border-strong); }
 .btn-secondary:hover { background: #222229; }
 .btn-danger { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
@@ -81,8 +81,8 @@ code, pre, .mono { font-family: var(--mono); }
   display: inline-flex; align-items: center; gap: 6px;
   padding: 3px 10px; border-radius: var(--radius-ctrl);
   font-size: 12px; font-weight: 600;
-  background: rgba(16, 185, 129, 0.12); color: #6ee7b7;
-  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(255, 61, 127, 0.12); color: #ff85b0;
+  border: 1px solid rgba(255, 61, 127, 0.3);
 }
 .badge-warn { background: rgba(245, 158, 11, 0.12); color: #fcd34d; border-color: rgba(245, 158, 11, 0.3); }
 .badge-err { background: rgba(239, 68, 68, 0.12); color: #fca5a5; border-color: rgba(239, 68, 68, 0.3); }
