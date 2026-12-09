@@ -80,6 +80,7 @@ export function renderAdminConsole(): string {
           <button :class="{ active: tab === 'sql' }" @click="setTab('sql')"><span>SQL Runner</span><span class="mono">pg</span></button>
           <button :class="{ active: tab === 'logs' }" @click="setTab('logs')"><span>Audit Logs</span><span class="mono" x-text="logs.length">0</span></button>
           <button :class="{ active: tab === 'infra' }" @click="setTab('infra')"><span>Cloudflare Edge</span><span class="mono" x-text="infra.colo || 'edge'">edge</span></button>
+          <button :class="{ active: tab === 'toolbox' }" @click="setTab('toolbox')"><span>Toolbox</span><span class="mono" x-text="toolboxItems.length">0</span></button>
         </nav>
       </div>
       <div style="border-top:1px solid var(--border);padding-top:14px;display:grid;gap:8px">
@@ -466,6 +467,38 @@ export function renderAdminConsole(): string {
         </section>
 
         <!-- CLOUDFLARE EDGE -->
+        <section x-show="tab === 'toolbox'">
+          <div class="card" style="margin-bottom:16px">
+            <h3 style="margin:0 0 12px;font-size:15px">Add Toolbox Item</h3>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:10px">
+              <input class="inp" type="text" placeholder="Title *" x-model="tbForm.title" />
+              <input class="inp" type="text" placeholder="Category (Programs, Hackathons, Resources, Perks)" x-model="tbForm.category" />
+              <input class="inp" type="url" placeholder="Logo URL" x-model="tbForm.logo" />
+              <input class="inp" type="url" placeholder="Thumbnail URL" x-model="tbForm.thumbnail" />
+              <input class="inp" type="url" placeholder="Link URL *" x-model="tbForm.link" />
+            </div>
+            <textarea class="inp" rows="2" placeholder="Description" x-model="tbForm.description" style="width:100%;margin-bottom:10px"></textarea>
+            <button class="btn btn-primary" @click="submitToolboxItem()">Add to Toolbox</button>
+          </div>
+          <div class="card">
+            <h3 style="margin:0 0 12px;font-size:15px">Published Toolbox Items</h3>
+            <template x-if="toolboxItems.length === 0">
+              <div class="muted" style="font-size:13px">No toolbox items yet.</div>
+            </template>
+            <div style="display:grid;gap:8px">
+              <template x-for="item in toolboxItems" :key="item.id">
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:6px;gap:12px">
+                  <div>
+                    <div style="font-weight:600;font-size:14px" x-text="item.title"></div>
+                    <div class="muted" style="font-size:12px" x-text="item.category + ' · ' + item.link"></div>
+                  </div>
+                  <button class="btn btn-danger" style="padding:5px 10px;font-size:12px" @click="deleteToolboxItem(item.id)">Delete</button>
+                </div>
+              </template>
+            </div>
+          </div>
+        </section>
+
         <section x-show="tab === 'infra'">
           <div class="grid-2" style="margin-bottom:20px">
             <div class="card">
@@ -640,6 +673,8 @@ function controlPlane() {
     sqlOutput: 'Ready.',
     logs: [],
     infra: {},
+    toolboxItems: [],
+    tbForm: { title: '', category: 'Programs', logo: '', thumbnail: '', description: '', link: '' },
     modal: null,
     tabTitles: {
       overview: 'Zuup Control Plane',
@@ -650,7 +685,8 @@ function controlPlane() {
       tables: 'Supabase Table Explorer',
       sql: 'SQL Query Runner',
       logs: 'Security Audit Logs',
-      infra: 'Cloudflare Edge & Infrastructure'
+      infra: 'Cloudflare Edge & Infrastructure',
+      toolbox: 'Zuup Toolbox Manager'
     },
     notify(message, ok = true) {
       this.toast = { message, ok };
@@ -760,6 +796,9 @@ function controlPlane() {
           this.logs = d.logs || [];
         } else if (this.tab === 'infra') {
           this.infra = await this.api('/api/admin/infra');
+        } else if (this.tab === 'toolbox') {
+          const tb = await this.api('/api/admin/toolbox');
+          this.toolboxItems = tb.items || [];
         }
       } catch (e) {
         this.notify(e.message, false);
@@ -819,6 +858,26 @@ function controlPlane() {
         await this.api('/api/admin/kyc/links/' + encodeURIComponent(id), { method: 'DELETE' });
         this.notify('KYC link revoked');
         await this.refreshActive();
+      } catch (e) { this.notify(e.message, false); }
+    },
+    async submitToolboxItem() {
+      try {
+        const res = await this.api('/api/admin/toolbox', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.tbForm)
+        });
+        this.toolboxItems = res.items || [];
+        this.tbForm = { title: '', category: 'Programs', logo: '', thumbnail: '', description: '', link: '' };
+        this.notify('Toolbox item added');
+      } catch (e) { this.notify(e.message, false); }
+    },
+    async deleteToolboxItem(id) {
+      if (!confirm('Delete this toolbox item?')) return;
+      try {
+        const res = await this.api('/api/admin/toolbox/' + encodeURIComponent(id), { method: 'DELETE' });
+        this.toolboxItems = res.items || [];
+        this.notify('Toolbox item deleted');
       } catch (e) { this.notify(e.message, false); }
     },
     async submitCreateOAuth() {

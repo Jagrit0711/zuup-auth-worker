@@ -251,10 +251,10 @@ kycRoutes.post('/api/kyc/initiate', async (c) => {
       one_time_link_id: checkoutSession.one_time_link_id || null,
       created_at: Date.now(),
     }),
-    { expirationTtl: 600 },
+    { expirationTtl: 1800 },
   );
 
-  const scopes = (body.scopes || 'openid email careof address picture avs apaardetails userdetails').replace(/\+/g, ' ');
+  const scopes = (body.scopes || 'openid email careof address picture avs userdetails').replace(/\+/g, ' ');
   const params = new URLSearchParams({
     response_type: 'code',
     client_id: c.env.MERIPEHCHAAN_CLIENT_ID,
@@ -308,7 +308,10 @@ kycRoutes.get('/api/kyc/callback', async (c) => {
 
   const sessionStr = await c.env.ZUUP_OAUTH.get(`kyc_session_${state}`);
   if (!sessionStr) {
-    return c.json({ error: 'KYC session expired or invalid. Please try again.' }, 400);
+    const errUrl = new URL('https://auth.zuup.dev/account');
+    errUrl.searchParams.set('kyc_status', 'failed');
+    errUrl.searchParams.set('error', 'KYC session expired or invalid. Please try again.');
+    return c.redirect(errUrl.toString());
   }
 
   const session = JSON.parse(sessionStr) as {

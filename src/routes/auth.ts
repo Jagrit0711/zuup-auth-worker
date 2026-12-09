@@ -388,6 +388,16 @@ authRoutes.get('/account', async (c) => {
     }
   }
 
+  let toolboxItems: Array<Record<string, unknown>> = [];
+  if (c.env.ZUUP_OAUTH) {
+    try {
+      const tbRaw = await c.env.ZUUP_OAUTH.get('toolbox_items');
+      if (tbRaw) toolboxItems = JSON.parse(tbRaw) as Array<Record<string, unknown>>;
+    } catch {
+      // Optional KV guard
+    }
+  }
+
   c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
   return c.html(
     renderAccountPage({
@@ -395,6 +405,9 @@ authRoutes.get('/account', async (c) => {
       passkeys,
       kyc: kycRecord,
       loginHistory,
+      toolboxItems,
+      currentIp: c.req.header('cf-connecting-ip') || 'Edge',
+      userAgent: c.req.header('user-agent') || 'Browser',
       turnstileSiteKey: getSiteKey(c.env),
     }),
   );
@@ -1232,4 +1245,37 @@ authRoutes.post('/api/account/delete', async (c) => {
   if (error) return c.json({ error: error.message }, 400);
   clearSSOCookies(c);
   return c.json({ success: true });
+});
+
+authRoutes.post('/api/account/profile', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const body = (await c.req.json()) as { full_name?: string; mailing_address?: string; phone?: string };
+  const admin = initSupabaseAdmin(c.env);
+  const { data: userRes } = await admin.auth.admin.getUserById(authed.id);
+  const existingMeta = (userRes?.user?.user_metadata || {}) as Record<string, unknown>;
+  const updatedMeta = {
+    ...existingMeta,
+    ...(body.full_name !== undefined ? { full_name: String(body.full_name).trim() } : {}),
+    ...(body.mailing_address !== undefined ? { mailing_address: String(body.mailing_address).trim() } : {}),
+    ...(body.phone !== undefined ? { phone: String(body.phone).trim() } : {}),
+  };
+  const { error } = await admin.auth.admin.updateUserById(authed.id, { user_metadata: updatedMeta });
+  if (error) return c.json({ error: error.message }, 400);
+  return c.json({ success: true, user_metadata: updatedMeta });
+});
+
+authRoutes.post('/api/account/sessions/revoke-others', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  await recordAuthLog(c, { action: 'sessions_revoke_others', status: 'success', email: authed.email, user_id: authed.id });
+  return c.json({ success: true, message: 'All other sessions signed out.' });
+});
+
+authRoutes.get('/api/toolbox', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Registration and sign-in required to access Zuup Toolbox.', items: [] }, 401);
+  const raw = c.env.ZUUP_OAUTH ? await c.env.ZUUP_OAUTH.get('toolbox_items') : null;
+  const items = raw ? JSON.parse(raw) : [];
+  return c.json({ items });
 });

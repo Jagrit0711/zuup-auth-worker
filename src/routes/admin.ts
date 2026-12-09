@@ -1095,3 +1095,61 @@ adminRoutes.get('/api/admin/infra', async (c) => {
     cloudflareAnalytics,
   });
 });
+
+interface ToolboxItem {
+  id: string;
+  title: string;
+  logo: string;
+  thumbnail: string;
+  description: string;
+  link: string;
+  category: string;
+  created_at: string;
+}
+
+adminRoutes.get('/api/admin/toolbox', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const raw = c.env.ZUUP_OAUTH ? await c.env.ZUUP_OAUTH.get('toolbox_items') : null;
+  const items: ToolboxItem[] = raw ? JSON.parse(raw) : [];
+  return c.json({ items });
+});
+
+adminRoutes.post('/api/admin/toolbox', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV not configured' }, 500);
+  const body = (await c.req.json()) as Partial<ToolboxItem>;
+  const title = String(body.title || '').trim();
+  const link = String(body.link || '').trim();
+  if (!title || !link) return c.json({ error: 'Title and link are required' }, 400);
+
+  const raw = await c.env.ZUUP_OAUTH.get('toolbox_items');
+  const items: ToolboxItem[] = raw ? JSON.parse(raw) : [];
+  const item: ToolboxItem = {
+    id: body.id ? String(body.id) : `tb_${crypto.randomUUID().slice(0, 8)}`,
+    title,
+    logo: String(body.logo || '').trim(),
+    thumbnail: String(body.thumbnail || '').trim(),
+    description: String(body.description || '').trim(),
+    link,
+    category: String(body.category || 'Resources').trim(),
+    created_at: new Date().toISOString(),
+  };
+
+  const idx = items.findIndex((i) => i.id === item.id);
+  if (idx >= 0) items[idx] = item;
+  else items.unshift(item);
+
+  await c.env.ZUUP_OAUTH.put('toolbox_items', JSON.stringify(items));
+  return c.json({ success: true, item, items });
+});
+
+adminRoutes.delete('/api/admin/toolbox/:id', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV not configured' }, 500);
+  const id = c.req.param('id');
+  const raw = await c.env.ZUUP_OAUTH.get('toolbox_items');
+  const items: ToolboxItem[] = raw ? JSON.parse(raw) : [];
+  const filtered = items.filter((i) => i.id !== id);
+  await c.env.ZUUP_OAUTH.put('toolbox_items', JSON.stringify(filtered));
+  return c.json({ success: true, items: filtered });
+});

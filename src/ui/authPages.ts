@@ -552,15 +552,24 @@ export function renderAccountPage(options: {
   passkeys: Array<{ id: string; label: string; alg: number; created_at: string; last_used_at: string | null }>;
   kyc: Record<string, unknown> | null;
   loginHistory?: Array<{ action: string; status: string; site?: string; ip?: string; created_at: string }>;
+  toolboxItems?: Array<Record<string, unknown>>;
+  currentIp?: string;
+  userAgent?: string;
   turnstileSiteKey: string;
 }): string {
-  const { user, passkeys, kyc, loginHistory = [] } = options;
+  const { user, passkeys, kyc, loginHistory = [], toolboxItems = [], currentIp = 'Edge', userAgent = 'Browser' } = options;
+  const displayName = String(kyc?.verified_name || (user.name && user.name !== 'unknown' ? user.name : '') || user.email.split('@')[0] || 'Builder');
+  const completedSteps = (kyc ? 1 : 0);
+  const progressPct = Math.round((completedSteps / 3) * 100);
+  const uaShort = /Chrome\/[\d.]+/.exec(userAgent)?.[0] || /Safari\/[\d.]+/.exec(userAgent)?.[0] || 'Browser';
+  const osShort = /Mac OS X/.test(userAgent) ? 'macOS' : /Windows/.test(userAgent) ? 'Windows' : /Linux/.test(userAgent) ? 'Linux' : 'Device';
+  const categories = ['All', ...Array.from(new Set(toolboxItems.map((i) => String(i.category || 'Resources'))))];
   const body = `
-<section class="wrap" style="padding:40px 24px 72px;max-width:960px">
+<section class="wrap" style="padding:40px 24px 72px;max-width:1040px">
   <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:16px;margin-bottom:28px">
     <div>
       <div class="badge" style="margin-bottom:10px"><span class="dot"></span>Zuup Identity</div>
-      <h1 style="margin:0 0 4px;font-size:30px;letter-spacing:-0.025em">${escapeHtml(user.name)}</h1>
+      <h1 style="margin:0 0 4px;font-size:32px;letter-spacing:-0.025em">Hello ${escapeHtml(displayName)} !</h1>
       <div class="mono" style="font-size:13px;color:var(--muted)">${escapeHtml(user.email)}</div>
     </div>
     <div style="display:flex;gap:10px;flex-wrap:wrap">
@@ -570,6 +579,54 @@ export function renderAccountPage(options: {
   </div>
 
   <div id="acc-alert" class="alert" style="display:none"></div>
+
+  <!-- Complete your profile -->
+  <div class="card" style="margin-bottom:20px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <h2 style="margin:0;font-size:17px">Complete your profile</h2>
+      <span id="prof-count" class="mono" style="font-size:12px;color:var(--muted)">${completedSteps} of 3 complete</span>
+    </div>
+    <div style="height:6px;background:#1a1a20;border-radius:999px;overflow:hidden;margin-bottom:16px">
+      <div id="prof-bar" style="height:100%;width:${progressPct}%;background:var(--accent);transition:width .25s ease"></div>
+    </div>
+    <div style="display:grid;gap:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:#0c0c0f;cursor:pointer" onclick="toggleProfileField('addr')">
+        <div>
+          <div style="font-size:14px;font-weight:600">Add a mailing address</div>
+          <div style="font-size:12px;color:var(--muted)">Help us send you stickers and swag!</div>
+        </div>
+        <span style="color:var(--accent);font-size:16px">→</span>
+      </div>
+      <div id="prof-addr-box" style="display:none;padding:12px;border:1px solid var(--border);border-radius:8px;background:#09090c">
+        <div style="display:flex;gap:8px">
+          <input id="prof-addr-input" type="text" placeholder="Full mailing address with PIN/ZIP" style="flex:1;padding:9px 12px;border-radius:6px;background:#0c0c0f;border:1px solid var(--border-strong);color:var(--ink)" />
+          <button class="btn btn-primary" onclick="saveProfileField('mailing_address', 'prof-addr-input')">Save</button>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:#0c0c0f;cursor:pointer" onclick="${kyc ? '' : "window.location.href='/join'"}">
+        <div>
+          <div style="font-size:14px;font-weight:600;${kyc ? 'text-decoration:line-through;color:var(--accent)' : ''}">Identity verification</div>
+          <div style="font-size:12px;color:var(--muted)">${kyc ? 'Aadhaar KYC verified via MeriPehchaan' : 'Verify your identity with Aadhaar DigiLocker'}</div>
+        </div>
+        <span style="color:${kyc ? 'var(--accent)' : 'var(--muted)'};font-size:16px">${kyc ? '✓' : '→'}</span>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:#0c0c0f;cursor:pointer" onclick="toggleProfileField('phone')">
+        <div>
+          <div style="font-size:14px;font-weight:600">Add a phone number</div>
+          <div style="font-size:12px;color:var(--muted)">Help international packages reach you</div>
+        </div>
+        <span style="color:var(--accent);font-size:16px">→</span>
+      </div>
+      <div id="prof-phone-box" style="display:none;padding:12px;border:1px solid var(--border);border-radius:8px;background:#09090c">
+        <div style="display:flex;gap:8px">
+          <input id="prof-phone-input" type="tel" placeholder="+91 98765 43210" style="flex:1;padding:9px 12px;border-radius:6px;background:#0c0c0f;border:1px solid var(--border-strong);color:var(--ink)" />
+          <button class="btn btn-primary" onclick="saveProfileField('phone', 'prof-phone-input')">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div class="grid-2">
     <div class="card">
@@ -696,6 +753,99 @@ export function renderAccountPage(options: {
       <button type="button" class="btn btn-secondary btn-block" style="border-color:rgba(239,68,68,0.5);color:#f87171" onclick="deleteAccount()">Delete My Account</button>
     </div>
   </div>
+
+  <!-- Active Sessions -->
+  <div style="margin-top:32px">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px">
+      <h2 style="margin:0;font-size:20px">Active Sessions</h2>
+      <button type="button" class="btn btn-secondary" style="font-size:12px" onclick="revokeOtherSessions()">Log out all other sessions</button>
+    </div>
+    <div class="card" style="border-color:rgba(255,61,127,0.45);background:linear-gradient(180deg, rgba(255,61,127,0.06), rgba(12,12,15,0.9));max-width:440px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px">
+        <div>
+          <div style="font-size:15px;font-weight:700">${escapeHtml(uaShort)}</div>
+          <div style="font-size:12px;color:var(--muted)">${escapeHtml(osShort)}</div>
+        </div>
+        <span class="badge" style="background:rgba(255,61,127,0.18);color:var(--accent);border-color:rgba(255,61,127,0.4)">CURRENT</span>
+      </div>
+      <div class="mono" style="display:grid;gap:6px;font-size:12px;color:var(--muted)">
+        <div>IP Address: <span style="color:var(--ink)">${escapeHtml(currentIp)}</span></div>
+        <div>Last active: <span style="color:var(--ink)">less than a minute ago</span></div>
+        <div>Login method: <span style="color:var(--ink)">Zuup SSO</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Connected Apps -->
+  <div style="margin-top:32px">
+    <h2 style="margin:0 0 14px;font-size:20px">Connected Apps</h2>
+    <div class="grid-2">
+      ${[
+        { name: 'Zuup Code', domain: 'code.zuup.dev', perms: 'OpenID Connect, Profile, Email, Verification status' },
+        { name: 'Zuup Forms', domain: 'forms.zuup.dev', perms: 'OpenID Connect, Profile, Email' },
+        { name: 'Zuup Link', domain: 'link.zuup.dev', perms: 'OpenID Connect, Profile, Email' },
+        { name: 'Zuup Validate', domain: 'validate.zuup.dev', perms: 'OpenID Connect, Profile, Verification status' },
+      ]
+        .map(
+          (app) => `<div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <div style="font-size:15px;font-weight:700">${escapeHtml(app.name)}</div>
+              <span class="mono" style="font-size:11px;color:var(--muted)">${escapeHtml(app.domain)}</span>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:14px">Permissions: ${escapeHtml(app.perms)}</div>
+            <a href="https://${escapeHtml(app.domain)}" target="_blank" rel="noopener" class="btn btn-secondary" style="font-size:12px">Open App ↗</a>
+          </div>`,
+        )
+        .join('')}
+    </div>
+  </div>
+
+  <!-- Zuup Toolbox -->
+  <div style="margin-top:36px">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px">
+      <div>
+        <h2 style="margin:0 0 4px;font-size:22px">Zuup Toolbox</h2>
+        <div style="font-size:13px;color:var(--muted)">Programs, hackathons, perks, and tools. You are registered and ready to participate.</div>
+      </div>
+      <input id="tb-search" type="search" placeholder="Search resources..." oninput="filterToolbox()" style="padding:9px 14px;border-radius:8px;background:#0c0c0f;border:1px solid var(--border-strong);color:var(--ink);min-width:240px" />
+    </div>
+    <div style="display:grid;grid-template-columns:180px 1fr;gap:20px;align-items:start">
+      <div id="tb-cats" style="display:grid;gap:6px">
+        ${categories
+          .map(
+            (cat, idx) =>
+              `<button type="button" class="btn ${idx === 0 ? 'btn-primary' : 'btn-secondary'}" style="justify-content:flex-start;font-size:13px;padding:8px 12px" onclick="selectToolboxCategory(${JSON.stringify(cat)}, this)">${escapeHtml(cat)}</button>`,
+          )
+          .join('')}
+      </div>
+      <div id="tb-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px">
+        ${
+          toolboxItems.length === 0
+            ? `<div class="card" style="grid-column:1/-1;text-align:center;padding:28px;color:var(--muted)">No toolbox items published yet. Admins can add items in Control Centre (dash.zuup.dev).</div>`
+            : toolboxItems
+                .map((item) => {
+                  const title = String(item.title || '');
+                  const desc = String(item.description || '');
+                  const logo = String(item.logo || '');
+                  const thumb = String(item.thumbnail || '');
+                  const link = String(item.link || '#');
+                  const cat = String(item.category || 'Resources');
+                  return `<a href="${escapeHtml(link)}" target="_blank" rel="noopener" class="card tb-card" data-cat="${escapeHtml(cat)}" data-title="${escapeHtml(title.toLowerCase())}" data-desc="${escapeHtml(desc.toLowerCase())}" style="text-decoration:none;color:inherit;display:flex;flex-direction:column;justify-content:space-between;min-height:150px;position:relative;overflow:hidden;${thumb ? `background:linear-gradient(180deg, rgba(5,5,5,0.55), rgba(5,5,5,0.92)), url('${escapeHtml(thumb)}') center/cover;` : ''}">
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px">
+                      ${logo ? `<img src="${escapeHtml(logo)}" alt="" style="width:32px;height:32px;border-radius:6px;object-fit:contain;background:#050505;padding:3px" />` : `<span class="badge">${escapeHtml(cat)}</span>`}
+                      <span style="font-size:13px;color:var(--muted)">↗</span>
+                    </div>
+                    <div>
+                      <div style="font-size:15px;font-weight:700;margin-bottom:4px">${escapeHtml(title)}</div>
+                      <div style="font-size:12px;color:var(--muted);line-height:1.45">${escapeHtml(desc)}</div>
+                    </div>
+                  </a>`;
+                })
+                .join('')
+        }
+      </div>
+    </div>
+  </div>
 </section>
 <script>
 ${WEBAUTHN_CLIENT_HELPERS}
@@ -704,6 +854,56 @@ function accMsg(msg, ok) {
   el.style.display = 'block';
   el.className = 'alert ' + (ok ? 'alert-ok' : 'alert-err');
   el.textContent = msg;
+}
+function toggleProfileField(which) {
+  const box = document.getElementById('prof-' + which + '-box');
+  if (box) box.style.display = box.style.display === 'none' ? 'block' : 'none';
+}
+async function saveProfileField(key, inputId) {
+  const val = document.getElementById(inputId)?.value?.trim();
+  if (!val) return accMsg('Please enter a value first.', false);
+  try {
+    const res = await fetch('/api/account/profile', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ [key]: val }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not save profile');
+    accMsg('Profile updated.', true);
+  } catch (e) {
+    accMsg(e.message, false);
+  }
+}
+async function revokeOtherSessions() {
+  try {
+    const res = await fetch('/api/account/sessions/revoke-others', { method: 'POST', credentials: 'same-origin' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to revoke sessions');
+    accMsg(data.message || 'All other sessions signed out.', true);
+  } catch (e) {
+    accMsg(e.message, false);
+  }
+}
+let activeTbCat = 'All';
+function selectToolboxCategory(cat, btn) {
+  activeTbCat = cat;
+  document.querySelectorAll('#tb-cats button').forEach((b) => {
+    b.className = b === btn ? 'btn btn-primary' : 'btn btn-secondary';
+  });
+  filterToolbox();
+}
+function filterToolbox() {
+  const q = (document.getElementById('tb-search')?.value || '').trim().toLowerCase();
+  document.querySelectorAll('.tb-card').forEach((card) => {
+    const cat = card.getAttribute('data-cat') || '';
+    const title = card.getAttribute('data-title') || '';
+    const desc = card.getAttribute('data-desc') || '';
+    const matchCat = activeTbCat === 'All' || cat === activeTbCat;
+    const matchQ = !q || title.includes(q) || desc.includes(q);
+    card.style.display = matchCat && matchQ ? 'flex' : 'none';
+  });
 }
 async function delinkAadhaar() {
   if (!confirm('Delink your Aadhaar KYC verification from this account?')) return;
