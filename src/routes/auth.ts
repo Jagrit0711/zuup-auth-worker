@@ -56,36 +56,58 @@ function resolveGoogleRedirectUri(reqUrl: string): string {
   return 'https://auth.zuup.dev/auth/v1/callback';
 }
 
+function extractAllSessionTokens(c: Context<AppEnv>): string[] {
+  const tokens: string[] = [];
+  const authHeader = c.req.header('Authorization');
+  if (authHeader && /^Bearer\s+/i.test(authHeader)) {
+    const t = authHeader.replace(/^Bearer\s+/i, '').trim();
+    if (t) tokens.push(t);
+  }
+  const cookieHeader = c.req.header('Cookie') || '';
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const name = part.slice(0, eq).trim();
+    if (name === '__Secure-zuup_session') {
+      const val = decodeURIComponent(part.slice(eq + 1).trim());
+      if (val && !tokens.includes(val)) tokens.push(val);
+    }
+  }
+  const queryToken = c.req.query('token');
+  if (queryToken && !tokens.includes(queryToken)) tokens.push(queryToken);
+  return tokens;
+}
+
 async function resolveAuthenticatedUser(
   c: Context<AppEnv>,
 ): Promise<{ id: string; email: string; name: string; user: Record<string, unknown> } | null> {
-  const { token: headerOrCookieToken } = extractBearerOrCookieToken(c);
-  const queryToken = c.req.query('token') || null;
-  const token = headerOrCookieToken || queryToken;
-  if (!token || !c.env.SUPABASE_URL || !c.env.SUPABASE_ANON_KEY) return null;
-  try {
-    const supabase = initSupabaseAnon(c.env);
-    const { data, error } = await supabase.auth.getUser(token);
-    if (!error && data?.user?.id) {
-      const meta = (data.user.user_metadata || {}) as Record<string, unknown>;
+  const tokens = extractAllSessionTokens(c);
+  if (tokens.length === 0 || !c.env.SUPABASE_URL || !c.env.SUPABASE_ANON_KEY) return null;
+  const supabase = initSupabaseAnon(c.env);
+  for (const token of tokens) {
+    try {
+      const { data, error } = await supabase.auth.getUser(token);
+      if (!error && data?.user?.id) {
+        const meta = (data.user.user_metadata || {}) as Record<string, unknown>;
+        return {
+          id: data.user.id,
+          email: data.user.email || '',
+          name: String(meta.full_name || meta.name || data.user.email || 'Zuup Member'),
+          user: data.user as unknown as Record<string, unknown>,
+        };
+      }
+    } catch {
+      // Fall back to JWT verification below
+    }
+    const payload = await verifyJwtWithEnv(c.env, token);
+    if (payload?.sub && typeof payload.email === 'string') {
       return {
-        id: data.user.id,
-        email: data.user.email || '',
-        name: String(meta.full_name || meta.name || data.user.email || 'Zuup Member'),
-        user: data.user as unknown as Record<string, unknown>,
+        id: String(payload.sub),
+        email: payload.email,
+        name: String(payload.name || payload.email),
+        user: payload as unknown as Record<string, unknown>,
       };
     }
-  } catch {
-    // Fall back to JWT verification below
-  }
-  const payload = await verifyJwtWithEnv(c.env, token);
-  if (payload?.sub && typeof payload.email === 'string') {
-    return {
-      id: String(payload.sub),
-      email: payload.email,
-      name: String(payload.name || payload.email),
-      user: payload as unknown as Record<string, unknown>,
-    };
   }
   return null;
 }
@@ -194,7 +216,8 @@ async function handleDirectGoogleCallback(c: Context<AppEnv>, callbackUri: strin
     });
 
     if (!tokenRes.ok) {
-      throw new Error(`Google token exchange failed (${tokenRes.status})`);
+      const errBody = await tokenRes.text().catch(() => '');
+      throw new Error(`Google token exchange failed (${tokenRes.status})${errBody ? ': ' + errBody.slice(0, 120) : ''}`);
     }
 
     const tokenData = (await tokenRes.json()) as { id_token?: string; access_token?: string };
@@ -288,6 +311,9 @@ authRoutes.get('/login', async (c) => {
 });
 
 authRoutes.get('/signup', async (c) => {
+  const qs = new URL(c.req.url).search;
+  return c.redirect(`/join${qs}`);
+});
   const error = c.req.query('error') || undefined;
   const redirectTo = c.req.query('redirect_to') || '';
   const redirectUri = c.req.query('redirect_uri') || '';
