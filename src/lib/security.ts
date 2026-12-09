@@ -1,8 +1,8 @@
 import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { createClient } from '@supabase/supabase-js';
 import { importJWK, jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import type { AppEnv, AuthLogEntry, Env } from '../types';
+import { initSupabaseAdmin } from './supabase';
 
 export const TABLE_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -201,9 +201,7 @@ export async function verifyAdminAccess(c: Context<AppEnv>): Promise<boolean> {
   }
 
   try {
-    const supabaseAdmin = createClient(c.env.SUPABASE_URL, c.env.SUPABASE_SERVICE_ROLE_KEY, {
-      auth: { persistSession: false },
-    });
+    const supabaseAdmin = initSupabaseAdmin(c.env);
     const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(token);
     if (authError || !authData?.user) return false;
 
@@ -341,9 +339,7 @@ export async function recordAuthLog(c: Context<AppEnv>, entry: AuthLogEntry): Pr
 
   if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
     try {
-      const supabaseAdmin = createClient(c.env.SUPABASE_URL, c.env.SUPABASE_SERVICE_ROLE_KEY, {
-        auth: { persistSession: false },
-      });
+      const supabaseAdmin = initSupabaseAdmin(c.env);
       await supabaseAdmin.from('auth_audit_logs').insert({
         id: logItem.id,
         client_name: logItem.client_name,

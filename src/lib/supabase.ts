@@ -3,16 +3,38 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { AppEnv, Env } from '../types';
 import { TABLE_IDENT_RE } from './security';
 
+export function createSupabaseFetch(supabaseKey: string): typeof fetch {
+  return (input, init) => {
+    const headers = new Headers(
+      typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined,
+    );
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+    }
+    if ((supabaseKey.startsWith('sb_publishable_') || supabaseKey.startsWith('sb_secret_')) && headers.get('Authorization') === `Bearer ${supabaseKey}`) {
+      headers.delete('Authorization');
+    }
+    headers.set('apikey', supabaseKey);
+    return fetch(input, { ...init, headers });
+  };
+}
+
 export function initSupabaseAnon(env: Env): SupabaseClient {
   const url = env.SUPABASE_URL || 'https://placeholder.supabase.co';
   const key = env.SUPABASE_ANON_KEY || 'placeholder';
-  return createClient(url, key, { auth: { persistSession: false } });
+  return createClient(url, key, {
+    global: { fetch: createSupabaseFetch(key) },
+    auth: { persistSession: false },
+  });
 }
 
 export function initSupabaseAdmin(env: Env): SupabaseClient {
   const url = env.SUPABASE_URL || 'https://placeholder.supabase.co';
   const key = env.SUPABASE_SERVICE_ROLE_KEY || 'placeholder';
-  return createClient(url, key, { auth: { persistSession: false } });
+  return createClient(url, key, {
+    global: { fetch: createSupabaseFetch(key) },
+    auth: { persistSession: false },
+  });
 }
 
 export async function extractUserId(
