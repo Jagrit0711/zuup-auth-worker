@@ -120,10 +120,25 @@ export async function generateFingerprint(c: Context<AppEnv>): Promise<string> {
     .join('');
 }
 
+export function zuupCookieDomain(c: Context<AppEnv>): string | undefined {
+  try {
+    const host = new URL(c.req.url).hostname;
+    // Share the SSO session across every *.zuup.dev subdomain so dash.zuup.dev,
+    // join.zuup.dev, auth.zuup.dev, etc. all read the same login cookie.
+    if (host === 'localhost' || host === '127.0.0.1') return undefined;
+    if (host === 'zuup.dev' || host.endsWith('.zuup.dev')) return '.zuup.dev';
+  } catch {
+    // fall back to host-scoped
+  }
+  return undefined;
+}
+
 export async function setSSOCookie(c: Context<AppEnv>, token: string): Promise<void> {
   const isHttps = new URL(c.req.url).protocol === 'https:';
+  const domain = zuupCookieDomain(c);
   setCookie(c, '__Secure-zuup_session', token, {
     path: '/',
+    domain,
     secure: isHttps,
     httpOnly: true,
     sameSite: isHttps ? 'None' : 'Lax',
@@ -132,6 +147,7 @@ export async function setSSOCookie(c: Context<AppEnv>, token: string): Promise<v
   const fingerprint = await generateFingerprint(c);
   setCookie(c, '__Secure-zuup_fingerprint', fingerprint, {
     path: '/',
+    domain,
     secure: isHttps,
     httpOnly: true,
     sameSite: isHttps ? 'None' : 'Lax',
@@ -141,8 +157,9 @@ export async function setSSOCookie(c: Context<AppEnv>, token: string): Promise<v
 
 export function clearSSOCookies(c: Context<AppEnv>): void {
   const isHttps = new URL(c.req.url).protocol === 'https:';
-  deleteCookie(c, '__Secure-zuup_session', { path: '/', secure: isHttps });
-  deleteCookie(c, '__Secure-zuup_fingerprint', { path: '/', secure: isHttps });
+  const domain = zuupCookieDomain(c);
+  deleteCookie(c, '__Secure-zuup_session', { path: '/', domain, secure: isHttps });
+  deleteCookie(c, '__Secure-zuup_fingerprint', { path: '/', domain, secure: isHttps });
 }
 
 export function extractBearerOrCookieToken(c: Context<AppEnv>): {
