@@ -314,24 +314,6 @@ authRoutes.get('/signup', async (c) => {
   const qs = new URL(c.req.url).search;
   return c.redirect(`/join${qs}`);
 });
-  const error = c.req.query('error') || undefined;
-  const redirectTo = c.req.query('redirect_to') || '';
-  const redirectUri = c.req.query('redirect_uri') || '';
-  const clientId = c.req.query('client_id') || '';
-
-  c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
-  return c.html(
-    renderAuthPage({
-      mode: 'signup',
-      error,
-      siteName: resolveSiteName(redirectTo, redirectUri),
-      turnstileSiteKey: getSiteKey(c.env),
-      clientId,
-      redirectUri,
-      redirectTo,
-    }),
-  );
-});
 
 authRoutes.get('/forgot-password', (c) => {
   const error = c.req.query('error') || undefined;
