@@ -28,6 +28,10 @@
     {
       "pattern": "dash.zuup.dev",
       "custom_domain": true
+    },
+    {
+      "pattern": "join.zuup.dev",
+      "custom_domain": true
     }
   ]
 }
