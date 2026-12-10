@@ -17,6 +17,7 @@ export interface Env {
   CLOUDFLARE_API_TOKEN?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
   CLOUDFLARE_ZONE_ID?: string;
+  SUPABASE_MANAGEMENT_TOKEN?: string;
   ZUUP_OAUTH_SIGNING_SECRET?: string;
   RATE_LIMITER?: KVNamespace;
   ZUUP_OAUTH?: KVNamespace;

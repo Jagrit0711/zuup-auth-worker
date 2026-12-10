@@ -12,6 +12,13 @@ import {
   initSupabaseAdmin,
   queryTableRows,
 } from '../lib/supabase';
+import {
+  fetchCloudflareTelemetry,
+  fetchEcosystemStatus,
+  fetchSupabaseReports,
+  querySchemaTableRows,
+  runExecSql,
+} from '../lib/telemetry';
 import { listAllOAuthClients } from '../lib/oauthClients';
 import { renderAdminConsole } from '../ui/adminConsole';
 
@@ -394,7 +401,8 @@ adminRoutes.post('/api/admin/bills/create', async (c) => {
       error?: { description?: string };
     };
     if (!rzpRes.ok) {
-      return c.json({ error: invData.error?.description || 'Failed to create bill/invoice' }, rzpRes.status as 400);
+      const safeStatus = rzpRes.status === 401 || rzpRes.status === 403 ? 502 : (rzpRes.status as 400);
+      return c.json({ error: invData.error?.description || `Razorpay invoice failed (${rzpRes.status})` }, safeStatus);
     }
 
     await recordAuthLog(c, {
@@ -451,7 +459,8 @@ adminRoutes.post('/api/admin/payments/create-link', async (c) => {
 
     const linkData = (await rzpRes.json()) as { id?: string; short_url?: string; status?: string; error?: { description?: string } };
     if (!rzpRes.ok) {
-      return c.json({ error: linkData.error?.description || 'Failed to create payment link' }, rzpRes.status as 400);
+      const safeStatus = rzpRes.status === 401 || rzpRes.status === 403 ? 502 : (rzpRes.status as 400);
+      return c.json({ error: linkData.error?.description || `Razorpay payment link failed (${rzpRes.status})` }, safeStatus);
     }
 
     const dbRecord = {
@@ -780,52 +789,134 @@ adminRoutes.get('/api/admin/tables', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
   if (!c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) return c.json({ error: 'Supabase missing' }, 500);
 
-  try {
-    const openApiUrl = new URL('/rest/v1/', c.env.SUPABASE_URL).toString();
-    const res = await fetch(openApiUrl, {
-      headers: {
-        apikey: c.env.SUPABASE_SERVICE_ROLE_KEY,
-        Authorization: `Bearer ${c.env.SUPABASE_SERVICE_ROLE_KEY}`,
-      },
+  const statsPromise = runExecSql<{
+    schemaname: string;
+    relname: string;
+    n_live_tup: number;
+    n_dead_tup: number;
+    total_bytes: number;
+  }>(
+    c.env,
+    `SELECT schemaname, relname, n_live_tup, n_dead_tup, pg_total_relation_size(relid) AS total_bytes FROM pg_stat_user_tables ORDER BY schemaname, total_bytes DESC`,
+  );
+
+  const openApiPromise = fetch(new URL('/rest/v1/', c.env.SUPABASE_URL).toString(), {
+    headers: {
+      apikey: c.env.SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${c.env.SUPABASE_SERVICE_ROLE_KEY}`,
+    },
+  })
+    .then(async (res) => (res.ok ? ((await res.json()) as { definitions?: Record<string, { description?: string; required?: string[]; properties?: Record<string, { type?: string; format?: string; description?: string }> }> }) : null))
+    .catch(() => null);
+
+  const [statsRes, schema] = await Promise.all([statsPromise, openApiPromise]);
+  const statMap = new Map<string, { rows: number; dead: number; bytes: number }>();
+  for (const s of statsRes.rows) {
+    statMap.set(`${s.schemaname}.${s.relname}`, {
+      rows: Number(s.n_live_tup || 0),
+      dead: Number(s.n_dead_tup || 0),
+      bytes: Number(s.total_bytes || 0),
     });
-    if (res.ok) {
-      const schema = (await res.json()) as {
-        definitions?: Record<string, { description?: string; required?: string[]; properties?: Record<string, { type?: string; format?: string; description?: string }> }>;
-      };
-      const definitions = schema.definitions || {};
-      const tables = Object.entries(definitions)
-        .filter(([name]) => !name.startsWith('rpc/'))
-        .map(([name, def]) => {
-          const cols = Object.entries(def.properties || {}).map(([colName, meta]) => ({
-            name: colName,
-            type: meta.type || meta.format || 'text',
-            description: meta.description || '',
-            required: (def.required || []).includes(colName),
-          }));
-          return { name, description: def.description || '', columns: cols, columnCount: cols.length };
-        });
-      if (tables.length > 0) return c.json({ tables });
-    }
-  } catch {
-    // Fallback list
   }
 
-  return c.json({ tables: getDefaultTablesMetadata() });
+  const tables: Array<{
+    schema: string;
+    name: string;
+    fullName: string;
+    writable: boolean;
+    description: string;
+    rowCount: number;
+    deadTuples: number;
+    sizeBytes: number;
+    columnCount: number;
+    columns: Array<{ name: string; type: string; description?: string; required?: boolean }>;
+  }> = [];
+
+  const definitions = schema?.definitions || {};
+  for (const [name, def] of Object.entries(definitions)) {
+    if (name.startsWith('rpc/')) continue;
+    const cols = Object.entries(def.properties || {}).map(([colName, meta]) => ({
+      name: colName,
+      type: meta.type || meta.format || 'text',
+      description: meta.description || '',
+      required: (def.required || []).includes(colName),
+    }));
+    const stat = statMap.get(`public.${name}`);
+    tables.push({
+      schema: 'public',
+      name,
+      fullName: `public.${name}`,
+      writable: true,
+      description: def.description || '',
+      rowCount: stat?.rows ?? 0,
+      deadTuples: stat?.dead ?? 0,
+      sizeBytes: stat?.bytes ?? 0,
+      columns: cols,
+      columnCount: cols.length,
+    });
+  }
+
+  for (const s of statsRes.rows) {
+    const key = `${s.schemaname}.${s.relname}`;
+    if (!tables.some((t) => t.fullName === key)) {
+      tables.push({
+        schema: s.schemaname,
+        name: s.relname,
+        fullName: key,
+        writable: s.schemaname === 'public',
+        description: `${s.schemaname} schema table`,
+        rowCount: Number(s.n_live_tup || 0),
+        deadTuples: Number(s.n_dead_tup || 0),
+        sizeBytes: Number(s.total_bytes || 0),
+        columns: [],
+        columnCount: 0,
+      });
+    }
+  }
+
+  if (tables.length > 0) return c.json({ tables });
+  return c.json({ tables: getDefaultTablesMetadata().map((t) => ({ ...t, schema: 'public', fullName: `public.${t.name}`, writable: true, rowCount: 0, deadTuples: 0, sizeBytes: 0 })) });
 });
 
 adminRoutes.get('/api/admin/tables/data', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const schema = c.req.query('schema') || 'public';
+  const table = c.req.query('table') || '';
+  const search = c.req.query('search') || '';
+  const limit = c.req.query('limit') ? Number(c.req.query('limit')) : 50;
+  const offset = c.req.query('offset') ? Number(c.req.query('offset')) : 0;
+  const orderCol = c.req.query('orderCol') || '';
+  const orderDir = c.req.query('orderDir') || 'desc';
+
+  if (schema !== 'public' || search || orderCol) {
+    const result = await querySchemaTableRows(c.env, { schema, table, limit, offset, search, orderCol, orderDir });
+    if (!result.ok) return c.json({ error: result.error }, 400);
+    return c.json(result);
+  }
   return queryTableRows(c, {
-    table: c.req.query('table'),
-    limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
-    offset: c.req.query('offset') ? Number(c.req.query('offset')) : undefined,
+    table,
+    limit,
+    offset,
     order: c.req.query('order') || 'created_at.desc',
   });
 });
 
 adminRoutes.post('/api/admin/tables/data', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const body = (await c.req.json()) as { table?: string; limit?: number; offset?: number; order?: string };
+  const body = (await c.req.json()) as { schema?: string; table?: string; limit?: number; offset?: number; order?: string; search?: string; orderCol?: string; orderDir?: string };
+  if ((body.schema && body.schema !== 'public') || body.search || body.orderCol) {
+    const result = await querySchemaTableRows(c.env, {
+      schema: body.schema || 'public',
+      table: body.table || '',
+      limit: body.limit,
+      offset: body.offset,
+      search: body.search,
+      orderCol: body.orderCol,
+      orderDir: body.orderDir,
+    });
+    if (!result.ok) return c.json({ error: result.error }, 400);
+    return c.json(result);
+  }
   return queryTableRows(c, body);
 });
 
@@ -1021,6 +1112,30 @@ adminRoutes.get('/api/admin/kyc', async (c) => {
   }
 });
 
+adminRoutes.get('/api/admin/cloudflare/telemetry', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const data = await fetchCloudflareTelemetry(c.env, {
+    dataset: c.req.query('dataset') || 'cloudflare-workers',
+    timeframe: c.req.query('timeframe') || '1h',
+    level: c.req.query('level') || 'all',
+    service: c.req.query('service') || 'all',
+    search: c.req.query('search') || '',
+  });
+  return c.json(data);
+});
+
+adminRoutes.get('/api/admin/supabase/reports', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const data = await fetchSupabaseReports(c.env);
+  return c.json(data);
+});
+
+adminRoutes.get('/api/admin/status', async (c) => {
+  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const data = await fetchEcosystemStatus();
+  return c.json(data);
+});
+
 adminRoutes.get('/api/admin/infra', async (c) => {
   if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
 
@@ -1029,6 +1144,9 @@ adminRoutes.get('/api/admin/infra', async (c) => {
     { name: 'SUPABASE_ANON_KEY', configured: Boolean(c.env.SUPABASE_ANON_KEY) },
     { name: 'SUPABASE_SERVICE_ROLE_KEY', configured: Boolean(c.env.SUPABASE_SERVICE_ROLE_KEY) },
     { name: 'SUPABASE_JWT_SECRET', configured: Boolean(c.env.SUPABASE_JWT_SECRET) },
+    { name: 'CLOUDFLARE_API_TOKEN', configured: Boolean(c.env.CLOUDFLARE_API_TOKEN) },
+    { name: 'CLOUDFLARE_ACCOUNT_ID', configured: Boolean(c.env.CLOUDFLARE_ACCOUNT_ID) },
+    { name: 'CLOUDFLARE_ZONE_ID', configured: Boolean(c.env.CLOUDFLARE_ZONE_ID) },
     { name: 'GOOGLE_CLIENT_ID', configured: Boolean(c.env.GOOGLE_CLIENT_ID) },
     { name: 'GOOGLE_CLIENT_SECRET', configured: Boolean(c.env.GOOGLE_CLIENT_SECRET) },
     { name: 'TURNSTILE_SECRET_KEY', configured: Boolean(c.env.TURNSTILE_SECRET_KEY) },
@@ -1039,60 +1157,18 @@ adminRoutes.get('/api/admin/infra', async (c) => {
     { name: 'ZUUP_OAUTH KV', configured: Boolean(c.env.ZUUP_OAUTH) },
   ];
 
-  const targets = [
-    'https://zuup.dev',
-    'https://auth.zuup.dev/health',
-    'https://dash.zuup.dev',
-    'https://code.zuup.dev',
-    'https://validate.zuup.dev',
-    'https://people.zuup.dev',
-    'https://events.zuup.dev',
-    'https://refer.zuup.dev',
-    'https://clubs.zuup.dev',
-  ];
-
-  const probes = await Promise.all(
-    targets.map(async (url) => {
-      const started = Date.now();
-      try {
-        const res = await fetch(url, { method: 'HEAD', redirect: 'manual' });
-        return { url, status: res.status, ok: res.status < 500, ms: Date.now() - started };
-      } catch {
-        return { url, status: 0, ok: false, ms: Date.now() - started };
-      }
-    }),
-  );
-
-  let cloudflareAnalytics: unknown = null;
-  if (c.env.CLOUDFLARE_API_TOKEN && c.env.CLOUDFLARE_ZONE_ID) {
-    try {
-      const since = new Date(Date.now() - 86400 * 1000).toISOString().split('T')[0];
-      const cfRes = await fetch('https://api.cloudflare.com/client/v4/graphql', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${c.env.CLOUDFLARE_API_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          query: `{ viewer { zones(filter: { zoneTag: "${c.env.CLOUDFLARE_ZONE_ID}" }) { httpRequests1dGroups(limit: 1, filter: { date_gt: "${since}" }) { sum { requests bytes threats } } } } }`,
-        }),
-      });
-      if (cfRes.ok) {
-        const cfData = (await cfRes.json()) as {
-          data?: { viewer?: { zones?: Array<{ httpRequests1dGroups?: Array<{ sum?: unknown }> }> } };
-        };
-        cloudflareAnalytics = cfData.data?.viewer?.zones?.[0]?.httpRequests1dGroups?.[0]?.sum || null;
-      }
-    } catch {
-      cloudflareAnalytics = null;
-    }
-  }
+  const [statusData, telemetry] = await Promise.all([
+    fetchEcosystemStatus(),
+    fetchCloudflareTelemetry(c.env, { timeframe: '24h', dataset: 'cloudflare-workers' }),
+  ]);
 
   return c.json({
     colo: (c.req.raw as { cf?: { colo?: string } }).cf?.colo || 'edge',
     bindings,
-    probes,
-    cloudflareAnalytics,
+    probes: statusData.probes,
+    betterStack: statusData.betterStack,
+    cloudflareAnalytics: telemetry.configured ? telemetry.summary : null,
+    workers: telemetry.configured ? telemetry.workers : [],
   });
 });
 

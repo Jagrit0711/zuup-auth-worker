@@ -39,7 +39,7 @@ proxyRoutes.all('/*', async (c) => {
     if (!isAuthorized) return c.json({ error: 'Access Denied' }, 403);
   }
 
-  if (!await checkRateLimit(c, 'global_rl', 300, 60)) {
+  if (!await checkRateLimit(c, 'global_rl', 600, 60)) {
     return c.json({ error: 'Too many requests' }, 429);
   }
 

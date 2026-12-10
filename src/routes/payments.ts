@@ -201,6 +201,28 @@ paymentsRoutes.get('/pay', async (c) => {
   );
 });
 
+paymentsRoutes.get('/api/payments/verify-redirect', async (c) => {
+  const linkId = c.req.query('razorpay_payment_link_id') || '';
+  const paymentId = c.req.query('razorpay_payment_id') || '';
+  const status = c.req.query('razorpay_payment_link_status') || 'paid';
+  if (linkId && c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const supabaseAdmin = initSupabaseAdmin(c.env);
+      await supabaseAdmin.from('payment_links').update({ status }).eq('id', linkId);
+    } catch {
+      // Optional table guard
+    }
+  }
+  const safeStatus = status === 'paid' ? 'Payment Verified' : `Payment Status: ${status}`;
+  return c.html(`<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeStatus} — Zuup</title>
+<style>body{margin:0;background:#050505;color:#fff;font-family:Inter,system-ui,sans-serif;min-height:100dvh;display:grid;place-items:center;padding:24px}.card{max-width:440px;width:100%;background:#0d0d10;border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:28px;text-align:center}.badge{display:inline-block;padding:4px 10px;border-radius:6px;background:rgba(255,61,127,.14);color:#FF3D7F;font-size:12px;font-weight:600;margin-bottom:12px}a{display:inline-block;margin-top:18px;padding:10px 18px;background:#FF3D7F;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px}</style>
+</head>
+<body><div class="card"><span class="badge">Zuup Payments</span><h1 style="margin:0 0 8px;font-size:22px">${safeStatus}</h1><p style="margin:0;color:#a1a1aa;font-size:14px">${paymentId ? `Payment ID: ${paymentId.replace(/</g, '&lt;')}` : 'Transaction recorded.'}</p><a href="https://zuup.dev">Return to Zuup</a></div></body>
+</html>`);
+});
+
 paymentsRoutes.post('/api/payments/verify-redirect', async (c) => {
   const body = await c.req.parseBody();
   const session_id = c.req.query('session_id');

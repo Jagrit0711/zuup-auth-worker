@@ -97,7 +97,7 @@ code, pre, .mono { font-family: var(--mono); }
 }
 .field input::placeholder, .field textarea::placeholder { color: #71717a; }
 .field input:focus, .field select:focus, .field textarea:focus {
-  border-color: var(--accent); box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
+  border-color: var(--accent); box-shadow: 0 0 0 2px rgba(255, 61, 127, 0.22);
 }
 .alert {
   padding: 10px 12px; border-radius: var(--radius-ctrl); font-size: 13px; margin-bottom: 16px;

@@ -325,3 +325,36 @@ test('WebAuthn ES256 COSE->SPKI conversion and assertion verification succeed wi
   assert.equal(result.verified, true);
   assert.equal(result.nextCounter, 5);
 });
+
+test('Telemetry, status, and payment link GET callback enforce auth and render cleanly', async () => {
+  const env = createTestEnv();
+
+  const telUnauth = await app.request('https://dash.zuup.dev/api/admin/cloudflare/telemetry', {}, env);
+  assert.equal(telUnauth.status, 401);
+
+  const repUnauth = await app.request('https://dash.zuup.dev/api/admin/supabase/reports', {}, env);
+  assert.equal(repUnauth.status, 401);
+
+  const stUnauth = await app.request('https://dash.zuup.dev/api/admin/status', {}, env);
+  assert.equal(stUnauth.status, 401);
+
+  // Authorized admin check without CF token returns configured: false cleanly
+  const telAuth = await app.request(
+    'https://dash.zuup.dev/api/admin/cloudflare/telemetry',
+    { headers: { 'x-admin-secret': env.ADMIN_SECRET } },
+    env,
+  );
+  assert.equal(telAuth.status, 200);
+  const telBody = (await telAuth.json()) as { configured: boolean };
+  assert.equal(telBody.configured, false);
+
+  // GET /api/payments/verify-redirect renders confirmation HTML cleanly
+  const payRedirect = await app.request(
+    'https://auth.zuup.dev/api/payments/verify-redirect?razorpay_payment_id=pay_test_1&razorpay_payment_link_status=paid',
+    {},
+    env,
+  );
+  assert.equal(payRedirect.status, 200);
+  const payHtml = await payRedirect.text();
+  assert.ok(payHtml.includes('Payment Verified'));
+});
