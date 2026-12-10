@@ -42,7 +42,7 @@ export function renderHomePage(user: ShellUserBadge | null = null): string {
           </div>
         </div>
 
-        <div class="card" style="padding:0;overflow:hidden;background:#0a0a0e;border-color:var(--border-strong);box-shadow:0 32px 80px -30px rgba(0,0,0,0.85)">
+        <div id="hero-stage-card" class="card" style="padding:0;overflow:hidden;background:#0a0a0e;border-color:var(--border-strong);box-shadow:0 32px 80px -30px rgba(0,0,0,0.85);transition:transform 220ms var(--ease-out)">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--border);background:#101016;flex-wrap:wrap;gap:8px">
             <div style="display:flex;gap:4px;background:#050505;padding:3px;border-radius:8px;border:1px solid var(--border)">
               <button type="button" id="hero-tab-card" class="btn btn-primary" style="padding:5px 10px;font-size:12px" onclick="switchHeroTab('card')">Zuup ID Pass</button>
@@ -193,6 +193,19 @@ function switchHeroTab(which) {
     }
   });
 }
+(function() {
+  const stage = document.getElementById('hero-stage-card');
+  const canTilt = window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (stage && canTilt) {
+    stage.addEventListener('mousemove', (e) => {
+      const r = stage.getBoundingClientRect();
+      const rx = ((e.clientY - r.top) / r.height - 0.5) * -4;
+      const ry = ((e.clientX - r.left) / r.width - 0.5) * 5;
+      stage.style.transform = 'perspective(1200px) rotateX(' + rx.toFixed(2) + 'deg) rotateY(' + ry.toFixed(2) + 'deg)';
+    });
+    stage.addEventListener('mouseleave', () => { stage.style.transform = ''; });
+  }
+})();
 (async function() {
   const t0 = performance.now();
   try {

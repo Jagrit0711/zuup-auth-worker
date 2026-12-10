@@ -209,8 +209,35 @@ paymentsRoutes.get('/api/payments/verify-redirect', async (c) => {
     try {
       const supabaseAdmin = initSupabaseAdmin(c.env);
       await supabaseAdmin.from('payment_links').update({ status }).eq('id', linkId);
+      if (paymentId) {
+        await supabaseAdmin.from('payments').upsert(
+          {
+            id: paymentId,
+            payment_id: paymentId,
+            order_id: linkId,
+            amount: 0,
+            currency: 'INR',
+            status,
+            client_name: 'Zuup Payment Link',
+            created_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' },
+        );
+      }
     } catch {
       // Optional table guard
+    }
+  }
+  if (linkId && c.env.ZUUP_OAUTH) {
+    try {
+      const raw = await c.env.ZUUP_OAUTH.get('recent_payment_links');
+      if (raw) {
+        const list = JSON.parse(raw) as Array<Record<string, unknown>>;
+        const next = list.map((item) => (item.id === linkId ? { ...item, status } : item));
+        await c.env.ZUUP_OAUTH.put('recent_payment_links', JSON.stringify(next));
+      }
+    } catch {
+      // Ignore KV update error
     }
   }
   const safeStatus = status === 'paid' ? 'Payment Verified' : `Payment Status: ${status}`;

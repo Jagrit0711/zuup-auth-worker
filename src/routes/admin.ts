@@ -1309,14 +1309,20 @@ adminRoutes.get('/api/admin/infra', async (c) => {
     { name: 'ZUUP_OAUTH KV', configured: Boolean(c.env.ZUUP_OAUTH) },
   ];
 
-  const [statusData, telemetry] = await Promise.all([
+  const [statusData, telemetry, rzpProbe] = await Promise.all([
     fetchEcosystemStatus(),
     fetchCloudflareTelemetry(c.env, { timeframe: '24h', dataset: 'cloudflare-workers' }),
+    fetchRazorpayResult<{ items?: unknown[] }>(c.env, '/v1/payments?count=1'),
   ]);
 
   return c.json({
     colo: (c.req.raw as { cf?: { colo?: string } }).cf?.colo || 'edge',
     bindings,
+    razorpayStatus: {
+      configured: Boolean(c.env.RAZORPAY_KEY_ID && c.env.RAZORPAY_KEY_SECRET),
+      ok: rzpProbe.ok,
+      error: rzpProbe.ok ? null : (rzpProbe.error || 'Razorpay authentication failed'),
+    },
     probes: statusData.probes,
     betterStack: statusData.betterStack,
     cloudflareAnalytics: telemetry.configured ? telemetry.summary : null,

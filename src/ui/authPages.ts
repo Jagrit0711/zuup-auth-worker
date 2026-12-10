@@ -636,11 +636,14 @@ export function renderAccountPage(options: {
 .id-card {
   position: relative; border-radius: 16px; padding: 24px;
   border: 1px solid rgba(255,61,127,0.38);
-  background: radial-gradient(120% 90% at 92% 4%, rgba(255,61,127,0.18), rgba(11,11,16,0.98) 58%);
+  background: radial-gradient(360px circle at var(--mx, 90%) var(--my, 8%), rgba(255,61,127,0.22), transparent 55%),
+              radial-gradient(120% 90% at 92% 4%, rgba(255,61,127,0.16), rgba(11,11,16,0.98) 58%);
   box-shadow: 0 28px 70px -30px rgba(0,0,0,0.9);
-  transition: transform 220ms var(--ease-out), border-color 180ms ease;
+  transition: transform 240ms var(--ease-out), border-color 180ms ease;
   transform-style: preserve-3d;
+  overflow: hidden;
 }
+.id-card.flipping { transform: rotateY(90deg) scale(0.98); }
 .acc-panel { display: none; }
 .acc-panel.active { display: block; animation: accFade 180ms var(--ease-out); }
 @keyframes accFade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
@@ -1206,13 +1209,34 @@ export function renderAccountPage(options: {
         </div>
       </div>
 
-      <div class="card" style="padding:16px">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
-          <div style="font-size:13px;color:var(--muted)">Embedded RaiseATicket Helpdesk (<code class="mono">zuup.raiseaticket.com</code>)</div>
-          <a href="https://zuup.raiseaticket.com/#/dashboard" target="_blank" rel="noopener" class="btn btn-secondary" style="padding:6px 10px;font-size:12px">Launch Fullscreen ↗</a>
+      <div class="card" style="padding:18px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+          <div>
+            <div style="font-size:15px;font-weight:700">RaiseATicket Helpdesk (<code class="mono" style="font-size:12px;color:var(--accent)">zuup.raiseaticket.com</code>)</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px">Open the external RaiseATicket portal directly, or test the embedded frame below (some browsers block third-party frames via SAMEORIGIN).</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" id="mem-raise-toggle" class="btn btn-secondary" style="padding:6px 10px;font-size:12px" onclick="toggleMemberRaiseFrame()">Try Live Frame</button>
+            <a href="https://zuup.raiseaticket.com/#/dashboard" target="_blank" rel="noopener" class="btn btn-primary" style="padding:6px 12px;font-size:12px">Launch RaiseATicket ↗</a>
+          </div>
         </div>
-        <iframe src="https://zuup.raiseaticket.com/#/dashboard" title="Zuup Support Desk" style="width:100%;height:520px;border:1px solid var(--border);border-radius:8px;background:#050505"></iframe>
-        <div style="margin-top:8px;font-size:11px;color:var(--muted)">If your browser blocks the external frame due to RaiseATicket&apos;s X-Frame-Options policy, use <strong>Open RaiseATicket Portal ↗</strong> above or submit directly via the form on the left.</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px">
+          <a href="https://zuup.raiseaticket.com/#/dashboard" target="_blank" rel="noopener" class="card card-lift" style="padding:13px;background:#07070a">
+            <div class="mono" style="font-size:10px;color:var(--accent)">#/dashboard</div>
+            <div style="font-weight:600;font-size:13px;margin-top:3px">Helpdesk Dashboard ↗</div>
+          </a>
+          <a href="https://zuup.raiseaticket.com/#/tickets/new" target="_blank" rel="noopener" class="card card-lift" style="padding:13px;background:#07070a">
+            <div class="mono" style="font-size:10px;color:var(--accent)">#/tickets/new</div>
+            <div style="font-weight:600;font-size:13px;margin-top:3px">Raise New Ticket ↗</div>
+          </a>
+          <a href="https://zuup.raiseaticket.com/#/tickets" target="_blank" rel="noopener" class="card card-lift" style="padding:13px;background:#07070a">
+            <div class="mono" style="font-size:10px;color:var(--accent)">#/tickets</div>
+            <div style="font-weight:600;font-size:13px;margin-top:3px">My Open Tickets ↗</div>
+          </a>
+        </div>
+        <div id="mem-raise-wrap" style="display:none;margin-top:12px">
+          <iframe id="mem-raise-frame" src="about:blank" title="Zuup Support Desk" style="width:100%;height:500px;border:1px solid var(--border);border-radius:8px;background:#050505"></iframe>
+        </div>
       </div>
     </section>
 
@@ -1264,14 +1288,38 @@ function switchAccSection(id) {
   if (h && document.getElementById('sec-' + h)) switchAccSection(h);
 })();
 
+function toggleMemberRaiseFrame() {
+  const wrap = document.getElementById('mem-raise-wrap');
+  const frame = document.getElementById('mem-raise-frame');
+  const btn = document.getElementById('mem-raise-toggle');
+  if (!wrap || !frame) return;
+  const open = wrap.style.display === 'none';
+  wrap.style.display = open ? 'block' : 'none';
+  frame.src = open ? 'https://zuup.raiseaticket.com/#/dashboard' : 'about:blank';
+  if (btn) btn.textContent = open ? 'Hide Live Frame' : 'Try Live Frame';
+}
+
 function toggleIdCardSide() {
+  const card = document.getElementById('zuup-id-card');
   const front = document.getElementById('id-card-front');
   const back = document.getElementById('id-card-back');
   const btn = document.getElementById('id-flip-btn');
   const showBack = back.style.display === 'none';
-  front.style.display = showBack ? 'none' : 'block';
-  back.style.display = showBack ? 'block' : 'none';
-  if (btn) btn.textContent = showBack ? 'Front' : 'Details';
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const swap = () => {
+    front.style.display = showBack ? 'none' : 'block';
+    back.style.display = showBack ? 'block' : 'none';
+    if (btn) btn.textContent = showBack ? 'Front' : 'Details';
+  };
+  if (card && !reduced) {
+    card.classList.add('flipping');
+    setTimeout(() => {
+      swap();
+      card.classList.remove('flipping');
+    }, 120);
+  } else {
+    swap();
+  }
 }
 
 window.addEventListener('DOMContentLoaded', () => {
@@ -1288,8 +1336,12 @@ window.addEventListener('DOMContentLoaded', () => {
   if (card && canTilt) {
     card.addEventListener('mousemove', (e) => {
       const r = card.getBoundingClientRect();
-      const rx = ((e.clientY - r.top) / r.height - 0.5) * -5;
-      const ry = ((e.clientX - r.left) / r.width - 0.5) * 6;
+      const px = ((e.clientX - r.left) / r.width) * 100;
+      const py = ((e.clientY - r.top) / r.height) * 100;
+      const rx = ((e.clientY - r.top) / r.height - 0.5) * -6;
+      const ry = ((e.clientX - r.left) / r.width - 0.5) * 7;
+      card.style.setProperty('--mx', px.toFixed(1) + '%');
+      card.style.setProperty('--my', py.toFixed(1) + '%');
       card.style.transform = 'rotateX(' + rx.toFixed(2) + 'deg) rotateY(' + ry.toFixed(2) + 'deg)';
     });
     card.addEventListener('mouseleave', () => { card.style.transform = ''; });

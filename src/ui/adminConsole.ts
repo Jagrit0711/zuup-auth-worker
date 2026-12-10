@@ -1270,6 +1270,15 @@ export function renderAdminConsole(): string {
           <div class="grid-2">
             <div class="card">
               <h2 style="margin:0 0 14px;font-size:16px">Worker Bindings &amp; Secret Presence</h2>
+              <template x-if="infra.razorpayStatus">
+                <div style="margin-bottom:12px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#07070a;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                  <div>
+                    <div class="mono" style="font-size:12px">Razorpay Live API Handshake</div>
+                    <div x-show="!infra.razorpayStatus.ok" style="font-size:11px;color:#fca5a5;margin-top:2px" x-text="(infra.razorpayStatus.error || 'Auth failed') + ' — rotate RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET in Worker secrets'"></div>
+                  </div>
+                  <span class="badge" :class="infra.razorpayStatus.ok ? 'badge-ok' : 'badge-err'" x-text="infra.razorpayStatus.ok ? 'Authenticated' : 'Auth Failed'"></span>
+                </div>
+              </template>
               <div style="display:grid;gap:8px">
                 <template x-for="b in (infra.bindings || [])" :key="b.name">
                   <div style="display:flex;justify-content:space-between;padding:8px 10px;background:#07070a;border:1px solid var(--border);border-radius:8px">
@@ -1347,18 +1356,40 @@ export function renderAdminConsole(): string {
           </div>
 
           <div x-show="supportView === 'raiseaticket' || supportView === 'split'" class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
               <div>
-                <h3 style="margin:0 0 4px;font-size:15px">Embedded RaiseATicket Workspace</h3>
-                <p style="margin:0;color:var(--muted);font-size:12px">RaiseATicket sets <code class="mono">X-Frame-Options: SAMEORIGIN</code> on its auth portal. If the frame below appears blank in your browser, use <strong>Launch RaiseATicket ↗</strong> in a companion tab.</p>
+                <h3 style="margin:0 0 4px;font-size:15px">RaiseATicket Companion Workspace</h3>
+                <p style="margin:0;color:var(--muted);font-size:12px">RaiseATicket enforces <code class="mono">X-Frame-Options: SAMEORIGIN</code>, so browsers block third-party iframes unless an embed policy allows them. Launch any workspace view directly below, or toggle the live frame test.</p>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button class="btn btn-sm" :class="raiseUrl.includes('dashboard') ? 'btn-primary' : 'btn-secondary'" @click="raiseUrl='https://zuup.raiseaticket.com/#/dashboard'">Dashboard View</button>
-                <button class="btn btn-sm" :class="raiseUrl.includes('login') ? 'btn-primary' : 'btn-secondary'" @click="raiseUrl='https://zuup.raiseaticket.com/support/#/login'">Agent Login View</button>
-                <a :href="raiseUrl" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Launch ↗</a>
+                <button class="btn btn-sm" :class="showRaiseFrame ? 'btn-primary' : 'btn-secondary'" @click="showRaiseFrame = !showRaiseFrame" x-text="showRaiseFrame ? 'Hide Live Frame' : 'Try Live Frame'"></button>
+                <a href="https://zuup.raiseaticket.com/#/dashboard" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Launch Dashboard ↗</a>
               </div>
             </div>
-            <iframe :src="raiseUrl" class="support-frame" title="Zuup RaiseATicket Support Desk"></iframe>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:12px">
+              <a href="https://zuup.raiseaticket.com/#/dashboard" target="_blank" rel="noopener noreferrer" class="card card-hover" style="padding:14px;background:#07070a;text-decoration:none">
+                <div class="mono" style="font-size:10px;color:var(--accent)">#/dashboard</div>
+                <div style="font-weight:600;font-size:14px;margin-top:4px">Ticket Dashboard ↗</div>
+                <div style="font-size:12px;color:var(--muted);margin-top:2px">Live queue overview and SLA status</div>
+              </a>
+              <a href="https://zuup.raiseaticket.com/#/tickets/new" target="_blank" rel="noopener noreferrer" class="card card-hover" style="padding:14px;background:#07070a;text-decoration:none">
+                <div class="mono" style="font-size:10px;color:var(--accent)">#/tickets/new</div>
+                <div style="font-weight:600;font-size:14px;margin-top:4px">Submit New Ticket ↗</div>
+                <div style="font-size:12px;color:var(--muted);margin-top:2px">Create a new RaiseATicket issue</div>
+              </a>
+              <a href="https://zuup.raiseaticket.com/support/#/login" target="_blank" rel="noopener noreferrer" class="card card-hover" style="padding:14px;background:#07070a;text-decoration:none">
+                <div class="mono" style="font-size:10px;color:var(--accent)">/support/#/login</div>
+                <div style="font-weight:600;font-size:14px;margin-top:4px">Agent Portal Sign-In ↗</div>
+                <div style="font-size:12px;color:var(--muted);margin-top:2px">Support &amp; Assistant staff desk</div>
+              </a>
+            </div>
+            <div x-show="showRaiseFrame" x-cloak style="margin-top:12px">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+                <button class="btn btn-sm" :class="raiseUrl.includes('dashboard') ? 'btn-primary' : 'btn-secondary'" @click="raiseUrl='https://zuup.raiseaticket.com/#/dashboard'">Dashboard View</button>
+                <button class="btn btn-sm" :class="raiseUrl.includes('login') ? 'btn-primary' : 'btn-secondary'" @click="raiseUrl='https://zuup.raiseaticket.com/support/#/login'">Agent Login View</button>
+              </div>
+              <iframe :src="showRaiseFrame ? raiseUrl : 'about:blank'" class="support-frame" title="Zuup RaiseATicket Support Desk"></iframe>
+            </div>
           </div>
         </section>
       </div>
@@ -1656,6 +1687,7 @@ function controlPlane() {
     razorpayError: '',
     userRoleFilter: 'all',
     supportView: 'queue',
+    showRaiseFrame: false,
     raiseUrl: 'https://zuup.raiseaticket.com/#/dashboard',
     supportTickets: [],
     ticketFilter: 'all',
