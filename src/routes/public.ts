@@ -1,5 +1,8 @@
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import type { AppEnv } from '../types';
+import { initSupabaseAnon } from '../lib/supabase';
+import { isStaffRole, resolveUserRole } from '../lib/rbac';
 import {
   renderApiExplorerPage,
   renderDocsPage,
@@ -9,9 +12,44 @@ import {
 
 export const publicRoutes = new Hono<AppEnv>();
 
-publicRoutes.get('/', (c) => c.html(renderHomePage()));
-publicRoutes.get('/docs', (c) => c.html(renderDocsPage()));
-publicRoutes.get('/api', (c) => c.html(renderApiExplorerPage()));
+async function detectPublicSession(c: import('hono').Context<AppEnv>) {
+  const token = getCookie(c, '__Secure-zuup_session');
+  if (!token || !c.env.SUPABASE_URL || !c.env.SUPABASE_ANON_KEY) return null;
+  try {
+    const supabase = initSupabaseAnon(c.env);
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data?.user) return null;
+    const meta = (data.user.user_metadata || {}) as Record<string, unknown>;
+    const appMeta = (data.user.app_metadata || {}) as Record<string, unknown>;
+    const extraAdmins = (c.env.ADMIN_EMAIL || '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    const role = resolveUserRole(extraAdmins, { email: data.user.email, app_metadata: appMeta });
+    const isStaff = isStaffRole(role) || (Array.isArray(appMeta.permissions) && appMeta.permissions.length > 0);
+    return {
+      email: data.user.email || '',
+      name: String(meta.full_name || meta.name || data.user.email?.split('@')[0] || 'Member'),
+      role,
+      isStaff,
+    };
+  } catch {
+    return null;
+  }
+}
+
+publicRoutes.get('/', async (c) => {
+  const user = await detectPublicSession(c);
+  return c.html(renderHomePage(user));
+});
+publicRoutes.get('/docs', async (c) => {
+  const user = await detectPublicSession(c);
+  return c.html(renderDocsPage(user));
+});
+publicRoutes.get('/api', async (c) => {
+  const user = await detectPublicSession(c);
+  return c.html(renderApiExplorerPage(user));
+});
 publicRoutes.get('/security', (c) => c.html(renderLegalPage('security')));
 publicRoutes.get('/privacy', (c) => c.html(renderLegalPage('privacy')));
 publicRoutes.get('/terms', (c) => c.html(renderLegalPage('terms')));

@@ -12,6 +12,14 @@ import {
   coseKeyToSpki,
   verifyPasskeyAssertion,
 } from '../src/lib/webauthn.ts';
+import {
+  canAccessSection,
+  canManageRoles,
+  isStaffRole,
+  normalizeZuupRole,
+  resolveAllowedSections,
+  resolveUserRole,
+} from '../src/lib/rbac.ts';
 
 function createMemoryKv(): KVNamespace {
   const store = new Map<string, string>();
@@ -357,4 +365,107 @@ test('Telemetry, status, and payment link GET callback enforce auth and render c
   assert.equal(payRedirect.status, 200);
   const payHtml = await payRedirect.text();
   assert.ok(payHtml.includes('Payment Verified'));
+});
+
+test('Official Zuup logo assets, landing page, RBAC roles, and support ticket routes work end-to-end', async () => {
+  const env = createTestEnv();
+
+  // Official cropped PNG logos served with PNG magic header
+  for (const path of ['/zuupw.png', '/zuupb.png', '/favicon.png']) {
+    const res = await app.request(`https://auth.zuup.dev${path}`, {}, env);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'image/png');
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    assert.equal(bytes[0], 0x89);
+    assert.equal(bytes[1], 0x50); // 'P'
+    assert.equal(bytes[2], 0x4e); // 'N'
+    assert.equal(bytes[3], 0x47); // 'G'
+  }
+
+  // Home page uses /zuupw.png and updated Zuup hero
+  const homeRes = await app.request('https://auth.zuup.dev/', {}, env);
+  assert.equal(homeRes.status, 200);
+  const homeHtml = await homeRes.text();
+  assert.ok(homeHtml.includes('/zuupw.png'));
+  assert.ok(homeHtml.includes('Zuup Identity'));
+
+  // RBAC role model & section gating
+  assert.equal(normalizeZuupRole('Support'), 'support');
+  assert.equal(normalizeZuupRole('unknown_role'), 'member');
+  assert.equal(isStaffRole('support'), true);
+  assert.equal(isStaffRole('assistant'), true);
+  assert.equal(isStaffRole('developer'), true);
+  assert.equal(isStaffRole('member'), false);
+
+  const supportUser = { email: 'agent@zuup.dev', app_metadata: { role: 'support' } };
+  const supportRole = resolveUserRole(['jagrit@zuup.dev'], supportUser);
+  assert.equal(supportRole, 'support');
+  assert.equal(canAccessSection(supportRole, 'support', supportUser.app_metadata.permissions), true);
+  assert.equal(canAccessSection(supportRole, 'sql', supportUser.app_metadata.permissions), false);
+  assert.equal(canManageRoles('support'), false);
+  assert.equal(canManageRoles('owner'), true);
+
+  // Custom permission override grants additional section alongside developer baseline
+  const devSections = resolveAllowedSections('developer', ['toolbox']);
+  assert.ok(devSections.includes('telemetry'));
+  assert.ok(devSections.includes('toolbox'));
+
+  // Auth status returns role metadata cleanly
+  const statusRes = await app.request(
+    'https://dash.zuup.dev/api/admin/auth-status',
+    { headers: { 'x-admin-secret': env.ADMIN_SECRET } },
+    env,
+  );
+  assert.equal(statusRes.status, 200);
+  const statusJson = (await statusRes.json()) as {
+    authenticated: boolean;
+    role: string;
+    canManageRoles: boolean;
+    allowedSections: string[];
+  };
+  assert.equal(statusJson.authenticated, true);
+  assert.equal(statusJson.role, 'owner');
+  assert.equal(statusJson.canManageRoles, true);
+  assert.ok(statusJson.allowedSections.includes('support'));
+
+  // Support tickets admin CRUD + unauthenticated member gate
+  const acctUnauth = await app.request('https://auth.zuup.dev/api/account/tickets', {}, env);
+  assert.equal(acctUnauth.status, 401);
+
+  const createTicketRes = await app.request(
+    'https://dash.zuup.dev/api/admin/support/tickets',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-admin-secret': env.ADMIN_SECRET },
+      body: JSON.stringify({
+        subject: 'Razorpay invoice test inquiry',
+        user_email: 'user@example.com',
+        priority: 'high',
+        category: 'payments',
+        body: 'Need help verifying invoice receipt.',
+      }),
+    },
+    env,
+  );
+  assert.equal(createTicketRes.status, 201);
+  const created = (await createTicketRes.json()) as { ticket: { id: string; ticket_number: string; status: string } };
+  assert.ok(created.ticket.ticket_number.startsWith('ZUP-TKT-'));
+  assert.equal(created.ticket.status, 'open');
+
+  const updateRes = await app.request(
+    `https://dash.zuup.dev/api/admin/support/tickets/${created.ticket.id}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-admin-secret': env.ADMIN_SECRET },
+      body: JSON.stringify({
+        status: 'in_progress',
+        reply_body: 'Checking your transaction now.',
+      }),
+    },
+    env,
+  );
+  assert.equal(updateRes.status, 200);
+  const updated = (await updateRes.json()) as { ticket: { status: string; messages: unknown[] } };
+  assert.equal(updated.ticket.status, 'in_progress');
+  assert.equal(updated.ticket.messages.length, 2);
 });

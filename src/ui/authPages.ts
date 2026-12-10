@@ -548,305 +548,696 @@ async function submitNewPassword(e) {
 }
 
 export function renderAccountPage(options: {
-  user: { id: string; email: string; name: string };
+  user: {
+    id: string;
+    email: string;
+    name: string;
+    role?: string;
+    roleLabel?: string;
+    staffTitle?: string;
+    isStaff?: boolean;
+    userMetadata?: Record<string, unknown>;
+    providers?: string[];
+    createdAt?: string;
+    lastSignInAt?: string;
+  };
   passkeys: Array<{ id: string; label: string; alg: number; created_at: string; last_used_at: string | null }>;
   kyc: Record<string, unknown> | null;
-  loginHistory?: Array<{ action: string; status: string; site?: string; ip?: string; created_at: string }>;
+  loginHistory?: Array<{ action: string; status: string; site?: string; ip?: string; country?: string; created_at: string }>;
   toolboxItems?: Array<Record<string, unknown>>;
+  tickets?: Array<{
+    id: string;
+    ticket_number: string;
+    subject: string;
+    category: string;
+    priority: string;
+    status: string;
+    created_at: string;
+    updated_at: string;
+    messages: Array<{ author_email: string; author_name: string; author_role: string; body: string; created_at: string }>;
+  }>;
   currentIp?: string;
   userAgent?: string;
   turnstileSiteKey: string;
 }): string {
-  const { user, passkeys, kyc, loginHistory = [], toolboxItems = [], currentIp = 'Edge', userAgent = 'Browser' } = options;
-  const displayName = String(kyc?.verified_name || (user.name && user.name !== 'unknown' ? user.name : '') || user.email.split('@')[0] || 'Builder');
-  const completedSteps = (kyc ? 1 : 0);
+  const {
+    user,
+    passkeys,
+    kyc,
+    loginHistory = [],
+    toolboxItems = [],
+    tickets = [],
+    currentIp = 'Edge',
+    userAgent = 'Browser',
+  } = options;
+  const meta = user.userMetadata || {};
+  const displayName = String(
+    kyc?.verified_name ||
+      meta.full_name ||
+      meta.name ||
+      (user.name && user.name !== 'unknown' ? user.name : '') ||
+      user.email.split('@')[0] ||
+      'Builder',
+  );
+  const username = String(meta.username || user.email.split('@')[0] || 'member');
+  const mailingAddress = String(meta.mailing_address || '');
+  const phone = String(meta.phone || '');
+  const organization = String(meta.organization || '');
+  const bio = String(meta.bio || '');
+  const roleLabel = user.roleLabel || 'Member';
+  const staffTitle = user.staffTitle || roleLabel;
+  const shortMemberId = `ZUP-${user.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+
+  const completedSteps = (mailingAddress ? 1 : 0) + (kyc ? 1 : 0) + (phone ? 1 : 0);
   const progressPct = Math.round((completedSteps / 3) * 100);
   const uaShort = /Chrome\/[\d.]+/.exec(userAgent)?.[0] || /Safari\/[\d.]+/.exec(userAgent)?.[0] || 'Browser';
   const osShort = /Mac OS X/.test(userAgent) ? 'macOS' : /Windows/.test(userAgent) ? 'Windows' : /Linux/.test(userAgent) ? 'Linux' : 'Device';
   const categories = ['All', ...Array.from(new Set(toolboxItems.map((i) => String(i.category || 'Resources'))))];
+  const providersList = user.providers && user.providers.length > 0 ? user.providers : ['email'];
+
+  const extraHead = `<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js" defer></script>
+<style>
+.acc-shell { max-width: 1240px; margin: 0 auto; padding: 28px 24px 72px; display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 28px; align-items: start; }
+.acc-side { position: sticky; top: 84px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 14px; display: grid; gap: 10px; }
+.acc-nav { display: grid; gap: 4px; }
+.acc-nav-btn {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  padding: 9px 11px; border-radius: 8px; border: 1px solid transparent;
+  background: transparent; color: var(--muted); font-size: 13px; font-weight: 500;
+  cursor: pointer; text-align: left; font-family: inherit;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms var(--ease-out);
+}
+.acc-nav-btn:active { transform: scale(0.985); }
+.acc-nav-btn.active { color: var(--ink); background: rgba(255,61,127,0.12); border-color: rgba(255,61,127,0.34); }
+.acc-nav-pill { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.acc-nav-btn.active .acc-nav-pill { color: #ff8ab3; }
+.acc-mob-tabs { display: none; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 16px; }
+.id-card-stage { perspective: 1200px; }
+.id-card {
+  position: relative; border-radius: 16px; padding: 24px;
+  border: 1px solid rgba(255,61,127,0.38);
+  background: radial-gradient(120% 90% at 92% 4%, rgba(255,61,127,0.18), rgba(11,11,16,0.98) 58%);
+  box-shadow: 0 28px 70px -30px rgba(0,0,0,0.9);
+  transition: transform 220ms var(--ease-out), border-color 180ms ease;
+  transform-style: preserve-3d;
+}
+.acc-panel { display: none; }
+.acc-panel.active { display: block; animation: accFade 180ms var(--ease-out); }
+@keyframes accFade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@media (hover: hover) and (pointer: fine) {
+  .acc-nav-btn:hover { color: var(--ink); background: rgba(255,255,255,0.04); }
+}
+@media (max-width: 960px) {
+  .acc-shell { grid-template-columns: 1fr; padding-top: 18px; }
+  .acc-side { display: none; }
+  .acc-mob-tabs { display: flex; }
+}
+</style>`;
+
+  const navItems = [
+    { id: 'overview', label: 'Overview & ID Card', pill: 'ID' },
+    { id: 'details', label: 'My Details', pill: `${completedSteps}/3` },
+    { id: 'kyc', label: 'Aadhaar KYC', pill: kyc ? '✓' : '—' },
+    { id: 'security', label: 'Security & Sessions', pill: String(passkeys.length) },
+    { id: 'apps', label: 'Connected Apps', pill: '8' },
+    { id: 'toolbox', label: 'Zuup Toolbox', pill: String(toolboxItems.length) },
+    { id: 'support', label: 'Support Tickets', pill: String(tickets.length) },
+    { id: 'privacy', label: 'Privacy & Data', pill: 'DPDP' },
+  ];
+
   const body = `
-<section class="wrap" style="padding:40px 24px 72px;max-width:1040px">
-  <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:16px;margin-bottom:28px">
-    <div>
-      <div class="badge" style="margin-bottom:10px"><span class="dot"></span>Zuup Identity</div>
-      <h1 style="margin:0 0 4px;font-size:32px;letter-spacing:-0.025em">Hello ${escapeHtml(displayName)} !</h1>
-      <div class="mono" style="font-size:13px;color:var(--muted)">${escapeHtml(user.email)}</div>
-    </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap">
-      <a href="/join" class="btn btn-secondary">Onboarding &amp; KYC</a>
-      <a href="/api/logout?redirect_to=https://zuup.dev" class="btn btn-secondary">Sign Out</a>
-    </div>
-  </div>
-
-  <div id="acc-alert" class="alert" style="display:none"></div>
-
-  <!-- Complete your profile -->
-  <div class="card" style="margin-bottom:20px">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-      <h2 style="margin:0;font-size:17px">Complete your profile</h2>
-      <span id="prof-count" class="mono" style="font-size:12px;color:var(--muted)">${completedSteps} of 3 complete</span>
-    </div>
-    <div style="height:6px;background:#1a1a20;border-radius:999px;overflow:hidden;margin-bottom:16px">
-      <div id="prof-bar" style="height:100%;width:${progressPct}%;background:var(--accent);transition:width .25s ease"></div>
-    </div>
-    <div style="display:grid;gap:10px">
-      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:#0c0c0f;cursor:pointer" onclick="toggleProfileField('addr')">
-        <div>
-          <div style="font-size:14px;font-weight:600">Add a mailing address</div>
-          <div style="font-size:12px;color:var(--muted)">Help us send you stickers and swag!</div>
+<div class="acc-shell">
+  <aside class="acc-side" aria-label="Account navigation">
+    <div style="padding:10px 10px 14px;border-bottom:1px solid var(--border)">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+        <div style="width:38px;height:38px;border-radius:10px;background:rgba(255,61,127,0.16);border:1px solid rgba(255,61,127,0.36);display:grid;place-items:center;font-weight:700;color:#ff8ab3">
+          ${escapeHtml(displayName.slice(0, 1).toUpperCase())}
         </div>
-        <span style="color:var(--accent);font-size:16px">→</span>
-      </div>
-      <div id="prof-addr-box" style="display:none;padding:12px;border:1px solid var(--border);border-radius:8px;background:#09090c">
-        <div style="display:flex;gap:8px">
-          <input id="prof-addr-input" type="text" placeholder="Full mailing address with PIN/ZIP" style="flex:1;padding:9px 12px;border-radius:6px;background:#0c0c0f;border:1px solid var(--border-strong);color:var(--ink)" />
-          <button class="btn btn-primary" onclick="saveProfileField('mailing_address', 'prof-addr-input')">Save</button>
+        <div style="min-width:0">
+          <div style="font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayName)}</div>
+          <div class="mono" style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">@${escapeHtml(username)}</div>
         </div>
       </div>
-
-      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:#0c0c0f;cursor:pointer" onclick="${kyc ? '' : "window.location.href='/join'"}">
-        <div>
-          <div style="font-size:14px;font-weight:600;${kyc ? 'text-decoration:line-through;color:var(--accent)' : ''}">Identity verification</div>
-          <div style="font-size:12px;color:var(--muted)">${kyc ? 'Aadhaar KYC verified via MeriPehchaan' : 'Verify your identity with Aadhaar DigiLocker'}</div>
-        </div>
-        <span style="color:${kyc ? 'var(--accent)' : 'var(--muted)'};font-size:16px">${kyc ? '✓' : '→'}</span>
-      </div>
-
-      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:#0c0c0f;cursor:pointer" onclick="toggleProfileField('phone')">
-        <div>
-          <div style="font-size:14px;font-weight:600">Add a phone number</div>
-          <div style="font-size:12px;color:var(--muted)">Help international packages reach you</div>
-        </div>
-        <span style="color:var(--accent);font-size:16px">→</span>
-      </div>
-      <div id="prof-phone-box" style="display:none;padding:12px;border:1px solid var(--border);border-radius:8px;background:#09090c">
-        <div style="display:flex;gap:8px">
-          <input id="prof-phone-input" type="tel" placeholder="+91 98765 43210" style="flex:1;padding:9px 12px;border-radius:6px;background:#0c0c0f;border:1px solid var(--border-strong);color:var(--ink)" />
-          <button class="btn btn-primary" onclick="saveProfileField('phone', 'prof-phone-input')">Save</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="grid-2">
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-        <h2 style="margin:0;font-size:17px">Passkeys (FIDO2)</h2>
-        <span class="mono" style="font-size:12px;color:var(--muted)">${passkeys.length} enrolled</span>
-      </div>
-      <p style="margin:0 0 16px;color:var(--muted);font-size:13px">
-        Use Touch ID, Face ID, Windows Hello, or a hardware security key to sign in across Zuup without typing a password.
-      </p>
-      <div style="display:flex;gap:8px;margin-bottom:16px">
-        <input id="pk-label" type="text" placeholder="Device label (e.g. MacBook Touch ID)" style="flex:1;padding:9px 12px;border-radius:6px;background:#0c0c0f;border:1px solid var(--border-strong);color:var(--ink)" />
-        <button id="pk-add-btn" class="btn btn-primary" onclick="enrollPasskey()">Add Passkey</button>
-      </div>
-      <div style="display:grid;gap:8px">
-        ${
-          passkeys.length === 0
-            ? '<div style="padding:14px;border:1px dashed var(--border);border-radius:6px;color:var(--muted);font-size:13px">No passkeys enrolled yet.</div>'
-            : passkeys
-                .map(
-                  (pk) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:#0c0c0f">
-                    <div>
-                      <div style="font-size:13px;font-weight:600">${escapeHtml(pk.label || 'Passkey')}</div>
-                      <div class="mono" style="font-size:11px;color:var(--muted)">Alg ${pk.alg} · Added ${escapeHtml(String(pk.created_at).slice(0, 10))}</div>
-                    </div>
-                    <button class="btn btn-danger" style="padding:6px 10px;font-size:12px" onclick="removePasskey(${JSON.stringify(pk.id)})">Remove</button>
-                  </div>`,
-                )
-                .join('')
-        }
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="badge" style="font-size:11px;padding:2px 8px">${escapeHtml(roleLabel)}</span>
+        ${kyc ? `<span class="badge badge-ok" style="font-size:11px;padding:2px 8px">KYC ✓</span>` : ''}
       </div>
     </div>
 
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-        <h2 style="margin:0;font-size:17px">MeriPehchaan Aadhaar KYC</h2>
-        <span class="badge ${kyc ? '' : 'badge-warn'}">${kyc ? 'Verified' : 'Unverified'}</span>
-      </div>
-      ${
-        kyc
-          ? `<div style="display:grid;gap:10px;font-size:13px">
-              <div style="padding:12px;background:#0c0c0f;border:1px solid var(--border);border-radius:6px">
-                <div style="color:var(--muted);font-size:11px">VERIFIED LEGAL NAME</div>
-                <div style="font-weight:600;margin-top:2px">${escapeHtml(String(kyc.verified_name || user.name))}</div>
-              </div>
-              <div style="padding:12px;background:#0c0c0f;border:1px solid var(--border);border-radius:6px">
-                <div style="color:var(--muted);font-size:11px">MASKED AADHAAR</div>
-                <div class="mono" style="margin-top:2px">${escapeHtml(String(kyc.masked_aadhaar || 'Verified via DigiLocker'))}</div>
-              </div>
-              <div class="mono" style="font-size:11px;color:var(--muted)">Verified at ${escapeHtml(String(kyc.verified_at || '').slice(0, 19))}</div>
-            </div>`
-          : `<p style="margin:0 0 18px;color:var(--muted);font-size:13px">
-              Complete instant paperless Aadhaar identity verification using DigiLocker / MeriPehchaan.
-            </p>
-            <button class="btn btn-primary btn-block" onclick="startDirectKyc()">Verify Aadhaar with DigiLocker</button>`
-      }
-      ${
-        kyc
-          ? `<div style="margin-top:12px">
-              <button type="button" class="btn btn-secondary btn-block" style="border-color:rgba(239,68,68,0.4);color:#fca5a5" onclick="delinkAadhaar()">Delink Aadhaar KYC</button>
-            </div>`
-          : ''
-      }
-      <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
-        <span style="font-size:13px;color:var(--muted)">Password settings</span>
-        <a href="/update-password" class="btn btn-secondary" style="padding:6px 12px;font-size:12px">Change Password</a>
-      </div>
-    </div>
-  </div>
-
-  <div class="card" style="margin-top:24px">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-      <h2 style="margin:0;font-size:17px">Last Logins &amp; Security Activity</h2>
-      <span class="mono" style="font-size:12px;color:var(--muted)">${loginHistory.length} recent</span>
-    </div>
-    ${
-      loginHistory.length === 0
-        ? '<div style="padding:14px;border:1px dashed var(--border);border-radius:6px;color:var(--muted);font-size:13px">No recent login activity recorded.</div>'
-        : `<div style="overflow-x:auto">
-            <table style="width:100%;border-collapse:collapse;font-size:13px">
-              <thead>
-                <tr style="border-bottom:1px solid var(--border);color:var(--muted);text-align:left">
-                  <th style="padding:8px 10px">Event</th>
-                  <th style="padding:8px 10px">Status</th>
-                  <th style="padding:8px 10px">Target</th>
-                  <th style="padding:8px 10px">Time</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${loginHistory
-                  .map(
-                    (l) => `<tr style="border-bottom:1px solid var(--border)">
-                      <td class="mono" style="padding:8px 10px">${escapeHtml(l.action)}</td>
-                      <td style="padding:8px 10px"><span style="color:${l.status === 'success' ? '#4ade80' : '#f87171'}">${escapeHtml(l.status)}</span></td>
-                      <td class="mono" style="padding:8px 10px;color:var(--muted)">${escapeHtml(l.site || 'auth.zuup.dev')}</td>
-                      <td class="mono" style="padding:8px 10px;color:var(--muted)">${escapeHtml(new Date(l.created_at).toLocaleString())}</td>
-                    </tr>`,
-                  )
-                  .join('')}
-              </tbody>
-            </table>
-          </div>`
-    }
-  </div>
-
-  <div class="grid-2" style="margin-top:24px">
-    <div class="card">
-      <h2 style="margin:0 0 8px;font-size:17px">Zuup Newsletter</h2>
-      <p style="margin:0 0 16px;color:var(--muted);font-size:13px">
-        Get product drops, hackathon invites, and engineering updates from Zuup directly in your inbox.
-      </p>
-      <a href="https://joinzuup.substack.com" target="_blank" rel="noopener" class="btn btn-primary btn-block">Subscribe on Substack</a>
-    </div>
-
-    <div class="card" style="border-color:rgba(239,68,68,0.28)">
-      <h2 style="margin:0 0 8px;font-size:17px">Privacy, Compliance &amp; Account</h2>
-      <p style="margin:0 0 14px;color:var(--muted);font-size:13px">
-        Export your personal data (DPDP / GDPR) or permanently delete your Zuup account and all linked credentials.
-      </p>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
-        <a href="/api/account/export" class="btn btn-secondary" style="font-size:12px">Download My Data (JSON)</a>
-        <a href="https://zuup.dev/privacy" target="_blank" rel="noopener" class="btn btn-secondary" style="font-size:12px">Privacy Policy</a>
-      </div>
-      <button type="button" class="btn btn-secondary btn-block" style="border-color:rgba(239,68,68,0.5);color:#f87171" onclick="deleteAccount()">Delete My Account</button>
-    </div>
-  </div>
-
-  <!-- Active Sessions -->
-  <div style="margin-top:32px">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px">
-      <h2 style="margin:0;font-size:20px">Active Sessions</h2>
-      <button type="button" class="btn btn-secondary" style="font-size:12px" onclick="revokeOtherSessions()">Log out all other sessions</button>
-    </div>
-    <div class="card" style="border-color:rgba(255,61,127,0.45);background:linear-gradient(180deg, rgba(255,61,127,0.06), rgba(12,12,15,0.9));max-width:440px">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px">
-        <div>
-          <div style="font-size:15px;font-weight:700">${escapeHtml(uaShort)}</div>
-          <div style="font-size:12px;color:var(--muted)">${escapeHtml(osShort)}</div>
-        </div>
-        <span class="badge" style="background:rgba(255,61,127,0.18);color:var(--accent);border-color:rgba(255,61,127,0.4)">CURRENT</span>
-      </div>
-      <div class="mono" style="display:grid;gap:6px;font-size:12px;color:var(--muted)">
-        <div>IP Address: <span style="color:var(--ink)">${escapeHtml(currentIp)}</span></div>
-        <div>Last active: <span style="color:var(--ink)">less than a minute ago</span></div>
-        <div>Login method: <span style="color:var(--ink)">Zuup SSO</span></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Connected Apps -->
-  <div style="margin-top:32px">
-    <h2 style="margin:0 0 14px;font-size:20px">Connected Apps</h2>
-    <div class="grid-2">
-      ${[
-        { name: 'Zuup Code', domain: 'code.zuup.dev', perms: 'OpenID Connect, Profile, Email, Verification status' },
-        { name: 'Zuup Forms', domain: 'forms.zuup.dev', perms: 'OpenID Connect, Profile, Email' },
-        { name: 'Zuup Link', domain: 'link.zuup.dev', perms: 'OpenID Connect, Profile, Email' },
-        { name: 'Zuup Validate', domain: 'validate.zuup.dev', perms: 'OpenID Connect, Profile, Verification status' },
-      ]
+    <nav class="acc-nav">
+      ${navItems
         .map(
-          (app) => `<div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-              <div style="font-size:15px;font-weight:700">${escapeHtml(app.name)}</div>
-              <span class="mono" style="font-size:11px;color:var(--muted)">${escapeHtml(app.domain)}</span>
-            </div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:14px">Permissions: ${escapeHtml(app.perms)}</div>
-            <a href="https://${escapeHtml(app.domain)}" target="_blank" rel="noopener" class="btn btn-secondary" style="font-size:12px">Open App ↗</a>
-          </div>`,
+          (item, idx) => `<button type="button" id="nav-btn-${item.id}" class="acc-nav-btn ${idx === 0 ? 'active' : ''}" onclick="switchAccSection('${item.id}')">
+            <span>${item.label}</span>
+            <span class="acc-nav-pill">${escapeHtml(item.pill)}</span>
+          </button>`,
+        )
+        .join('')}
+    </nav>
+
+    <div style="padding-top:12px;border-top:1px solid var(--border);display:grid;gap:8px">
+      ${user.isStaff ? `<a href="https://dash.zuup.dev" class="btn btn-primary btn-block" style="padding:8px 12px;font-size:12px">Open Control Plane ↗</a>` : ''}
+      <a href="/join" class="btn btn-secondary btn-block" style="padding:8px 12px;font-size:12px">Onboarding Portal</a>
+      <a href="/api/logout?redirect_to=https://zuup.dev" class="btn btn-secondary btn-block" style="padding:8px 12px;font-size:12px">Sign Out</a>
+    </div>
+  </aside>
+
+  <main style="min-width:0">
+    <div class="acc-mob-tabs" role="tablist" aria-label="Account sections">
+      ${navItems
+        .map(
+          (item, idx) => `<button type="button" id="mob-btn-${item.id}" class="btn ${idx === 0 ? 'btn-primary' : 'btn-secondary'}" style="padding:7px 12px;font-size:12px;flex-shrink:0" onclick="switchAccSection('${item.id}')">${item.label}</button>`,
         )
         .join('')}
     </div>
-  </div>
 
-  <!-- Zuup Toolbox -->
-  <div style="margin-top:36px">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px">
-      <div>
-        <h2 style="margin:0 0 4px;font-size:22px">Zuup Toolbox</h2>
-        <div style="font-size:13px;color:var(--muted)">Programs, hackathons, perks, and tools. You are registered and ready to participate.</div>
+    <div id="acc-alert" class="alert" style="display:none"></div>
+
+    <!-- 01 OVERVIEW & ZUUP ID CARD -->
+    <section id="sec-overview" class="acc-panel active">
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px;margin-bottom:20px">
+        <div>
+          <div class="badge" style="margin-bottom:8px"><span class="dot"></span>${escapeHtml(shortMemberId)} · ${escapeHtml(staffTitle)}</div>
+          <h1 style="margin:0 0 4px;font-size:30px;letter-spacing:-0.025em">Hello ${escapeHtml(displayName)} !</h1>
+          <div class="mono" style="font-size:13px;color:var(--muted)">${escapeHtml(user.email)}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-secondary" onclick="copyAccText(${JSON.stringify(shortMemberId)}, 'Member ID copied')">Copy Member ID</button>
+          <button type="button" class="btn btn-primary" onclick="switchAccSection('details')">Edit Details</button>
+        </div>
       </div>
-      <input id="tb-search" type="search" placeholder="Search resources..." oninput="filterToolbox()" style="padding:9px 14px;border-radius:8px;background:#0c0c0f;border:1px solid var(--border-strong);color:var(--ink);min-width:240px" />
-    </div>
-    <div style="display:grid;grid-template-columns:180px 1fr;gap:20px;align-items:start">
-      <div id="tb-cats" style="display:grid;gap:6px">
-        ${categories
+
+      <div class="grid-2" style="align-items:stretch;margin-bottom:20px">
+        <div class="id-card-stage">
+          <div id="zuup-id-card" class="id-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;gap:10px">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span class="brand-mark" style="width:32px;height:32px">${ZUUP_LOGO_SVG}</span>
+                <div>
+                  <div style="font-weight:700;font-size:14px">Zuup Citizen ID</div>
+                  <div class="mono" style="font-size:11px;color:var(--muted)">${escapeHtml(shortMemberId)}</div>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center">
+                <span class="badge ${kyc ? 'badge-ok' : 'badge-warn'}" style="font-size:11px">${kyc ? 'Aadhaar Verified' : 'Unverified'}</span>
+                <button type="button" class="btn btn-secondary" style="padding:5px 9px;font-size:11px" onclick="toggleIdCardSide()" id="id-flip-btn">Details</button>
+              </div>
+            </div>
+
+            <div id="id-card-front">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:16px">
+                <div style="min-width:0">
+                  <div style="font-size:22px;font-weight:800;letter-spacing:-0.025em;margin-bottom:4px">${escapeHtml(displayName)}</div>
+                  <div class="mono" style="font-size:12px;color:var(--muted);margin-bottom:10px">@${escapeHtml(username)} · ${escapeHtml(user.email)}</div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px">
+                    <span class="badge" style="font-size:11px">${escapeHtml(staffTitle)}</span>
+                    <span class="badge badge-info" style="font-size:11px">${passkeys.length} Passkey${passkeys.length === 1 ? '' : 's'}</span>
+                  </div>
+                </div>
+                <div style="background:#fff;padding:6px;border-radius:10px;width:88px;height:88px;display:grid;place-items:center;flex-shrink:0">
+                  <canvas id="member-qr-canvas" width="76" height="76" aria-label="Zuup ID QR"></canvas>
+                </div>
+              </div>
+              <div style="margin-top:18px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.1);display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+                <div>
+                  <div class="mono" style="font-size:10px;color:var(--muted)">MEMBER SINCE</div>
+                  <div class="mono" style="font-size:12px;margin-top:2px">${escapeHtml((user.createdAt || '').slice(0, 10) || '2026')}</div>
+                </div>
+                <div>
+                  <div class="mono" style="font-size:10px;color:var(--muted)">AADHAAR</div>
+                  <div class="mono" style="font-size:12px;margin-top:2px">${kyc ? escapeHtml(String(kyc.masked_aadhaar || 'Verified')) : 'Pending'}</div>
+                </div>
+                <div>
+                  <div class="mono" style="font-size:10px;color:var(--muted)">CURRENT IP</div>
+                  <div class="mono" style="font-size:12px;margin-top:2px">${escapeHtml(currentIp)}</div>
+                </div>
+              </div>
+            </div>
+
+            <div id="id-card-back" style="display:none">
+              <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;font-size:12px">
+                <div style="padding:10px;border-radius:8px;background:rgba(5,5,5,0.65);border:1px solid var(--border)">
+                  <div class="mono" style="font-size:10px;color:var(--muted)">LEGAL NAME</div>
+                  <div style="font-weight:600;margin-top:3px">${escapeHtml(String(kyc?.verified_name || displayName))}</div>
+                </div>
+                <div style="padding:10px;border-radius:8px;background:rgba(5,5,5,0.65);border:1px solid var(--border)">
+                  <div class="mono" style="font-size:10px;color:var(--muted)">ORGANIZATION</div>
+                  <div style="font-weight:600;margin-top:3px">${escapeHtml(organization || 'Zuup Community')}</div>
+                </div>
+                <div style="padding:10px;border-radius:8px;background:rgba(5,5,5,0.65);border:1px solid var(--border)">
+                  <div class="mono" style="font-size:10px;color:var(--muted)">PHONE</div>
+                  <div class="mono" style="margin-top:3px">${escapeHtml(phone || 'Not set')}</div>
+                </div>
+                <div style="padding:10px;border-radius:8px;background:rgba(5,5,5,0.65);border:1px solid var(--border)">
+                  <div class="mono" style="font-size:10px;color:var(--muted)">PROVIDERS</div>
+                  <div class="mono" style="margin-top:3px">${escapeHtml(providersList.join(', '))}</div>
+                </div>
+              </div>
+              <div style="margin-top:12px;padding:10px;border-radius:8px;background:rgba(5,5,5,0.65);border:1px solid var(--border);font-size:12px">
+                <div class="mono" style="font-size:10px;color:var(--muted)">MAILING ADDRESS</div>
+                <div style="margin-top:3px">${escapeHtml(mailingAddress || String(kyc?.address || 'Not provided yet'))}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column;justify-content:space-between">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+              <h2 style="margin:0;font-size:17px">Profile Setup</h2>
+              <span id="prof-count" class="mono" style="font-size:12px;color:var(--accent)">${completedSteps} of 3 complete</span>
+            </div>
+            <div style="height:6px;background:#1a1a20;border-radius:999px;overflow:hidden;margin-bottom:16px">
+              <div id="prof-bar" style="height:100%;width:${progressPct}%;background:var(--accent);transition:width .25s var(--ease-out)"></div>
+            </div>
+            <div style="display:grid;gap:8px">
+              <button type="button" onclick="switchAccSection('details')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 13px;border:1px solid var(--border);border-radius:8px;background:#07070a;color:inherit;cursor:pointer;text-align:left">
+                <div>
+                  <div style="font-size:13px;font-weight:600">${mailingAddress ? '✓ Mailing address saved' : 'Add mailing address'}</div>
+                  <div style="font-size:12px;color:var(--muted)">${mailingAddress ? escapeHtml(mailingAddress) : 'Receive event kits, stickers & swag'}</div>
+                </div>
+                <span style="color:var(--accent)">→</span>
+              </button>
+              <button type="button" onclick="switchAccSection('kyc')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 13px;border:1px solid var(--border);border-radius:8px;background:#07070a;color:inherit;cursor:pointer;text-align:left">
+                <div>
+                  <div style="font-size:13px;font-weight:600">${kyc ? '✓ Aadhaar KYC verified' : 'Verify identity via Aadhaar'}</div>
+                  <div style="font-size:12px;color:var(--muted)">${kyc ? 'Verified with MeriPehchaan DigiLocker' : 'Instant DigiLocker verification'}</div>
+                </div>
+                <span style="color:${kyc ? '#86efac' : 'var(--accent)'}">${kyc ? '✓' : '→'}</span>
+              </button>
+              <button type="button" onclick="switchAccSection('details')" style="display:flex;justify-content:space-between;align-items:center;padding:11px 13px;border:1px solid var(--border);border-radius:8px;background:#07070a;color:inherit;cursor:pointer;text-align:left">
+                <div>
+                  <div style="font-size:13px;font-weight:600">${phone ? '✓ Phone number saved' : 'Add phone number'}</div>
+                  <div style="font-size:12px;color:var(--muted)">${phone ? escapeHtml(phone) : 'Used for security notices and dispatches'}</div>
+                </div>
+                <span style="color:var(--accent)">→</span>
+              </button>
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-secondary" style="font-size:12px;padding:7px 12px" onclick="switchAccSection('security')">Manage Passkeys (${passkeys.length})</button>
+            <button type="button" class="btn btn-secondary" style="font-size:12px;padding:7px 12px" onclick="switchAccSection('support')">Need Help?</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="card card-lift" style="padding:18px;cursor:pointer" onclick="switchAccSection('security')">
+          <div class="mono" style="font-size:11px;color:var(--muted)">RECENT LOGINS</div>
+          <div class="mono" style="font-size:24px;font-weight:700;margin:6px 0">${loginHistory.length}</div>
+          <div style="font-size:12px;color:var(--muted)">View IP &amp; app sign-in trail →</div>
+        </div>
+        <div class="card card-lift" style="padding:18px;cursor:pointer" onclick="switchAccSection('apps')">
+          <div class="mono" style="font-size:11px;color:var(--muted)">CONNECTED ECOSYSTEM</div>
+          <div class="mono" style="font-size:24px;font-weight:700;margin:6px 0">8 Apps</div>
+          <div style="font-size:12px;color:var(--muted)">Code, Validate, Forms, Link &amp; more →</div>
+        </div>
+        <div class="card card-lift" style="padding:18px;cursor:pointer" onclick="switchAccSection('toolbox')">
+          <div class="mono" style="font-size:11px;color:var(--muted)">ZUUP TOOLBOX</div>
+          <div class="mono" style="font-size:24px;font-weight:700;margin:6px 0">${toolboxItems.length}</div>
+          <div style="font-size:12px;color:var(--muted)">Member perks &amp; programs →</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 MY DETAILS -->
+    <section id="sec-details" class="acc-panel">
+      <div class="card" style="margin-bottom:20px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px">
+          <div>
+            <h2 style="margin:0 0 4px;font-size:20px">Personal Details &amp; Profile</h2>
+            <p style="margin:0;font-size:13px;color:var(--muted)">Synced across Zuup Code, Validate, Events, and Clubs.</p>
+          </div>
+          <span class="badge">${escapeHtml(staffTitle)}</span>
+        </div>
+        <form onsubmit="saveAllProfileDetails(event)">
+          <div class="grid-2">
+            <div class="field"><label for="det-name">Full Name</label><input id="det-name" value="${escapeHtml(displayName)}" placeholder="Your full name" /></div>
+            <div class="field"><label for="det-user">Username / Handle</label><input id="det-user" value="${escapeHtml(username)}" placeholder="handle" /></div>
+            <div class="field"><label for="det-phone">Phone Number</label><input id="det-phone" type="tel" value="${escapeHtml(phone)}" placeholder="+91 98765 43210" /></div>
+            <div class="field"><label for="det-org">School / Organization</label><input id="det-org" value="${escapeHtml(organization)}" placeholder="School, college, or studio" /></div>
+          </div>
+          <div class="field"><label for="det-addr">Mailing Address</label><input id="det-addr" value="${escapeHtml(mailingAddress)}" placeholder="Street, City, State, PIN / ZIP" /></div>
+          <div class="field"><label for="det-bio">Bio</label><textarea id="det-bio" rows="2" placeholder="What are you building at Zuup?">${escapeHtml(bio)}</textarea></div>
+          <button type="submit" id="det-save-btn" class="btn btn-primary">Save Details</button>
+        </form>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin:0 0 10px;font-size:16px">Role &amp; Access Level</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:#07070a;border:1px solid var(--border);border-radius:8px;margin-bottom:12px">
+            <div>
+              <div style="font-weight:700">${escapeHtml(roleLabel)}</div>
+              <div class="mono" style="font-size:11px;color:var(--muted)">Title: ${escapeHtml(staffTitle)}</div>
+            </div>
+            <span class="badge ${user.isStaff ? 'badge-ok' : ''}">${user.isStaff ? 'Staff Access' : 'Member'}</span>
+          </div>
+          ${
+            user.isStaff
+              ? `<a href="https://dash.zuup.dev" class="btn btn-primary btn-block">Open Staff Control Plane ↗</a>`
+              : `<p style="margin:0;font-size:12px;color:var(--muted)">Role assignments (Support, Assistant, Developer, Admin) are managed by Zuup Admins in dash.zuup.dev.</p>`
+          }
+        </div>
+        <div class="card">
+          <h3 style="margin:0 0 10px;font-size:16px">Linked Identity Providers</h3>
+          <div style="display:grid;gap:8px">
+            ${providersList
+              .map(
+                (p) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;background:#07070a;border:1px solid var(--border);border-radius:8px">
+                  <span style="text-transform:capitalize;font-weight:600;font-size:13px">${escapeHtml(p)}</span>
+                  <span class="badge badge-ok" style="font-size:11px">Connected</span>
+                </div>`,
+              )
+              .join('')}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 AADHAAR KYC -->
+    <section id="sec-kyc" class="acc-panel">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+          <div>
+            <h2 style="margin:0 0 4px;font-size:20px">MeriPehchaan Aadhaar KYC</h2>
+            <p style="margin:0;font-size:13px;color:var(--muted)">Paperless DigiLocker PKCE identity verification.</p>
+          </div>
+          <span class="badge ${kyc ? 'badge-ok' : 'badge-warn'}">${kyc ? 'Verified' : 'Unverified'}</span>
+        </div>
+        ${
+          kyc
+            ? `<div class="grid-2" style="margin-bottom:18px">
+                <div style="padding:14px;background:#07070a;border:1px solid var(--border);border-radius:8px">
+                  <div class="mono" style="color:var(--muted);font-size:11px">VERIFIED LEGAL NAME</div>
+                  <div style="font-weight:700;font-size:16px;margin-top:4px">${escapeHtml(String(kyc.verified_name || displayName))}</div>
+                </div>
+                <div style="padding:14px;background:#07070a;border:1px solid var(--border);border-radius:8px">
+                  <div class="mono" style="color:var(--muted);font-size:11px">MASKED AADHAAR</div>
+                  <div class="mono" style="font-size:16px;margin-top:4px">${escapeHtml(String(kyc.masked_aadhaar || 'Verified via DigiLocker'))}</div>
+                </div>
+                <div style="padding:14px;background:#07070a;border:1px solid var(--border);border-radius:8px">
+                  <div class="mono" style="color:var(--muted);font-size:11px">DOB / GENDER</div>
+                  <div class="mono" style="margin-top:4px">${escapeHtml(String(kyc.dob || '—'))} · ${escapeHtml(String(kyc.gender || '—'))}</div>
+                </div>
+                <div style="padding:14px;background:#07070a;border:1px solid var(--border);border-radius:8px">
+                  <div class="mono" style="color:var(--muted);font-size:11px">VERIFIED AT</div>
+                  <div class="mono" style="margin-top:4px">${escapeHtml(String(kyc.verified_at || '').slice(0, 19))}</div>
+                </div>
+              </div>
+              <button type="button" class="btn btn-danger" onclick="delinkAadhaar()">Delink Aadhaar KYC</button>`
+            : `<p style="margin:0 0 18px;color:var(--muted);font-size:14px">Complete instant paperless Aadhaar verification via MeriPehchaan / DigiLocker to unlock verified creator badges across Zuup.</p>
+               <button class="btn btn-primary" onclick="startDirectKyc()">Verify Aadhaar with DigiLocker</button>`
+        }
+      </div>
+    </section>
+
+    <!-- 04 SECURITY, PASSKEYS & SESSIONS -->
+    <section id="sec-security" class="acc-panel">
+      <div class="grid-2" style="margin-bottom:20px">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+            <h2 style="margin:0;font-size:17px">Passkeys (FIDO2)</h2>
+            <span class="mono" style="font-size:12px;color:var(--muted)">${passkeys.length} enrolled</span>
+          </div>
+          <p style="margin:0 0 14px;color:var(--muted);font-size:13px">Use Touch ID, Face ID, Windows Hello, or a hardware security key across Zuup.</p>
+          <div style="display:flex;gap:8px;margin-bottom:14px">
+            <input id="pk-label" type="text" placeholder="Device label (e.g. MacBook Touch ID)" style="flex:1;padding:9px 12px;border-radius:8px;background:#07070a;border:1px solid var(--border-strong);color:var(--ink)" />
+            <button id="pk-add-btn" class="btn btn-primary" onclick="enrollPasskey()">Add Passkey</button>
+          </div>
+          <div style="display:grid;gap:8px">
+            ${
+              passkeys.length === 0
+                ? '<div style="padding:14px;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:13px">No passkeys enrolled yet.</div>'
+                : passkeys
+                    .map(
+                      (pk) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:#07070a">
+                        <div>
+                          <div style="font-size:13px;font-weight:600">${escapeHtml(pk.label || 'Passkey')}</div>
+                          <div class="mono" style="font-size:11px;color:var(--muted)">Alg ${pk.alg} · Added ${escapeHtml(String(pk.created_at).slice(0, 10))}</div>
+                        </div>
+                        <button class="btn btn-danger" style="padding:6px 10px;font-size:12px" onclick="removePasskey(${JSON.stringify(pk.id)})">Remove</button>
+                      </div>`,
+                    )
+                    .join('')
+            }
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+            <h2 style="margin:0;font-size:17px">Active Session &amp; Password</h2>
+            <button type="button" class="btn btn-secondary" style="padding:6px 10px;font-size:11px" onclick="revokeOtherSessions()">Log Out Other Devices</button>
+          </div>
+          <div style="padding:14px;border:1px solid rgba(255,61,127,0.38);background:rgba(255,61,127,0.06);border-radius:10px;margin-bottom:16px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <strong>${escapeHtml(uaShort)} · ${escapeHtml(osShort)}</strong>
+              <span class="badge" style="font-size:10px">CURRENT</span>
+            </div>
+            <div class="mono" style="font-size:12px;color:var(--muted);display:grid;gap:4px">
+              <div>IP: <span style="color:var(--ink)">${escapeHtml(currentIp)}</span></div>
+              <div>Last Login: <span style="color:var(--ink)">${escapeHtml((user.lastSignInAt || '').slice(0, 19).replace('T', ' ') || 'Active now')}</span></div>
+            </div>
+          </div>
+          <form onsubmit="changePasswordInline(event)">
+            <div class="field" style="margin-bottom:10px">
+              <label for="new-acc-pw">Change Password</label>
+              <div style="display:flex;gap:8px">
+                <input id="new-acc-pw" type="password" minlength="6" placeholder="New password (min 6 chars)" required />
+                <button type="submit" class="btn btn-secondary">Update</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+          <h2 style="margin:0;font-size:17px">Last Logins &amp; Security Activity</h2>
+          <span class="mono" style="font-size:12px;color:var(--muted)">${loginHistory.length} events</span>
+        </div>
+        ${
+          loginHistory.length === 0
+            ? '<div style="padding:14px;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:13px">No recent login activity recorded yet.</div>'
+            : `<div style="overflow-x:auto">
+                <table style="width:100%;border-collapse:collapse;font-size:13px">
+                  <thead>
+                    <tr style="border-bottom:1px solid var(--border);color:var(--muted);text-align:left">
+                      <th style="padding:8px 10px">Action</th>
+                      <th style="padding:8px 10px">Status</th>
+                      <th style="padding:8px 10px">App / Origin</th>
+                      <th style="padding:8px 10px">IP / Region</th>
+                      <th style="padding:8px 10px">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${loginHistory
+                      .map(
+                        (l) => `<tr style="border-bottom:1px solid var(--border)">
+                          <td class="mono" style="padding:8px 10px">${escapeHtml(l.action)}</td>
+                          <td style="padding:8px 10px"><span class="badge ${l.status === 'success' ? 'badge-ok' : 'badge-err'}" style="font-size:11px;padding:2px 7px">${escapeHtml(l.status)}</span></td>
+                          <td class="mono" style="padding:8px 10px;color:var(--muted)">${escapeHtml(l.site || 'auth.zuup.dev')}</td>
+                          <td class="mono" style="padding:8px 10px;color:var(--muted)">${escapeHtml((l.country ? l.country + ' · ' : '') + (l.ip || 'Edge'))}</td>
+                          <td class="mono" style="padding:8px 10px;color:var(--muted)">${escapeHtml(String(l.created_at).slice(0, 19).replace('T', ' '))}</td>
+                        </tr>`,
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+        }
+      </div>
+    </section>
+
+    <!-- 05 CONNECTED APPS -->
+    <section id="sec-apps" class="acc-panel">
+      <div style="margin-bottom:16px">
+        <h2 style="margin:0 0 4px;font-size:20px">Connected Zuup Applications</h2>
+        <p style="margin:0;font-size:13px;color:var(--muted)">Your Zuup SSO session works seamlessly across these apps.</p>
+      </div>
+      <div class="grid-2">
+        ${[
+          { name: 'Zuup Code', domain: 'code.zuup.dev', perms: 'OpenID Connect, Profile, Email, Verification status' },
+          { name: 'Zuup Validate', domain: 'validate.zuup.dev', perms: 'OpenID Connect, Profile, Verification status' },
+          { name: 'Zuup Forms', domain: 'forms.zuup.dev', perms: 'OpenID Connect, Profile, Email' },
+          { name: 'Zuup Link', domain: 'link.zuup.dev', perms: 'OpenID Connect, Profile, Email' },
+          { name: 'Zuup People', domain: 'people.zuup.dev', perms: 'OpenID Connect, Profile, KYC badge' },
+          { name: 'Zuup Events', domain: 'events.zuup.dev', perms: 'OpenID Connect, Profile, Email' },
+          { name: 'Zuup Clubs', domain: 'clubs.zuup.dev', perms: 'OpenID Connect, Profile, Email' },
+          ...(user.isStaff ? [{ name: 'Zuup Control Plane', domain: 'dash.zuup.dev', perms: `Staff Role (${roleLabel}) · Operations & RBAC` }] : []),
+        ]
           .map(
-            (cat, idx) =>
-              `<button type="button" class="btn ${idx === 0 ? 'btn-primary' : 'btn-secondary'}" style="justify-content:flex-start;font-size:13px;padding:8px 12px" onclick="selectToolboxCategory(${JSON.stringify(cat)}, this)">${escapeHtml(cat)}</button>`,
+            (app) => `<div class="card card-lift" style="padding:18px;display:flex;flex-direction:column;justify-content:space-between;gap:12px">
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <strong style="font-size:15px">${escapeHtml(app.name)}</strong>
+                  <span class="mono" style="font-size:11px;color:var(--accent)">${escapeHtml(app.domain)}</span>
+                </div>
+                <div style="font-size:12px;color:var(--muted)">Permissions: ${escapeHtml(app.perms)}</div>
+              </div>
+              <a href="https://${escapeHtml(app.domain)}" target="_blank" rel="noopener" class="btn btn-secondary" style="font-size:12px;align-self:flex-start">Open App ↗</a>
+            </div>`,
           )
           .join('')}
       </div>
-      <div id="tb-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px">
-        ${
-          toolboxItems.length === 0
-            ? `<div class="card" style="grid-column:1/-1;text-align:center;padding:28px;color:var(--muted)">No toolbox items published yet. Admins can add items in Control Centre (dash.zuup.dev).</div>`
-            : toolboxItems
-                .map((item) => {
-                  const title = String(item.title || '');
-                  const desc = String(item.description || '');
-                  const logo = String(item.logo || '');
-                  const thumb = String(item.thumbnail || '');
-                  const link = String(item.link || '#');
-                  const cat = String(item.category || 'Resources');
-                  return `<a href="${escapeHtml(link)}" target="_blank" rel="noopener" class="card tb-card" data-cat="${escapeHtml(cat)}" data-title="${escapeHtml(title.toLowerCase())}" data-desc="${escapeHtml(desc.toLowerCase())}" style="text-decoration:none;color:inherit;display:flex;flex-direction:column;justify-content:space-between;min-height:150px;position:relative;overflow:hidden;${thumb ? `background:linear-gradient(180deg, rgba(5,5,5,0.55), rgba(5,5,5,0.92)), url('${escapeHtml(thumb)}') center/cover;` : ''}">
-                    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px">
-                      ${logo ? `<img src="${escapeHtml(logo)}" alt="" style="width:32px;height:32px;border-radius:6px;object-fit:contain;background:#050505;padding:3px" />` : `<span class="badge">${escapeHtml(cat)}</span>`}
-                      <span style="font-size:13px;color:var(--muted)">↗</span>
-                    </div>
-                    <div>
-                      <div style="font-size:15px;font-weight:700;margin-bottom:4px">${escapeHtml(title)}</div>
-                      <div style="font-size:12px;color:var(--muted);line-height:1.45">${escapeHtml(desc)}</div>
-                    </div>
-                  </a>`;
-                })
-                .join('')
-        }
+    </section>
+
+    <!-- 06 ZUUP TOOLBOX -->
+    <section id="sec-toolbox" class="acc-panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px">
+        <div>
+          <h2 style="margin:0 0 4px;font-size:20px">Zuup Toolbox</h2>
+          <div style="font-size:13px;color:var(--muted)">Programs, hackathons, perks, and tools unlocked for registered members.</div>
+        </div>
+        <input id="tb-search" type="search" placeholder="Search resources..." oninput="filterToolbox()" style="padding:9px 14px;border-radius:8px;background:#0c0c10;border:1px solid var(--border-strong);color:var(--ink);min-width:240px" />
       </div>
-    </div>
-  </div>
-</section>
+      <div style="display:grid;grid-template-columns:180px 1fr;gap:18px;align-items:start">
+        <div id="tb-cats" style="display:grid;gap:6px">
+          ${categories
+            .map(
+              (cat, idx) =>
+                `<button type="button" class="btn ${idx === 0 ? 'btn-primary' : 'btn-secondary'}" style="justify-content:flex-start;font-size:13px;padding:8px 12px" onclick="selectToolboxCategory(${JSON.stringify(cat)}, this)">${escapeHtml(cat)}</button>`,
+            )
+            .join('')}
+        </div>
+        <div id="tb-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px">
+          ${
+            toolboxItems.length === 0
+              ? `<div class="card" style="grid-column:1/-1;text-align:center;padding:28px;color:var(--muted)">No toolbox items published yet. Admins and Assistants can add items in Control Centre (dash.zuup.dev).</div>`
+              : toolboxItems
+                  .map((item) => {
+                    const title = String(item.title || '');
+                    const desc = String(item.description || '');
+                    const logo = String(item.logo || '');
+                    const thumb = String(item.thumbnail || '');
+                    const link = String(item.link || '#');
+                    const cat = String(item.category || 'Resources');
+                    return `<a href="${escapeHtml(link)}" target="_blank" rel="noopener" class="card card-lift tb-card" data-cat="${escapeHtml(cat)}" data-title="${escapeHtml(title.toLowerCase())}" data-desc="${escapeHtml(desc.toLowerCase())}" style="text-decoration:none;color:inherit;display:flex;flex-direction:column;justify-content:space-between;min-height:150px;position:relative;overflow:hidden;${thumb ? `background:linear-gradient(180deg, rgba(5,5,5,0.55), rgba(5,5,5,0.92)), url('${escapeHtml(thumb)}') center/cover;` : ''}">
+                      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px">
+                        ${logo ? `<img src="${escapeHtml(logo)}" alt="" style="width:32px;height:32px;border-radius:6px;object-fit:contain;background:#050505;padding:3px" />` : `<span class="badge">${escapeHtml(cat)}</span>`}
+                        <span style="font-size:13px;color:var(--muted)">↗</span>
+                      </div>
+                      <div>
+                        <div style="font-size:15px;font-weight:700;margin-bottom:4px">${escapeHtml(title)}</div>
+                        <div style="font-size:12px;color:var(--muted);line-height:1.45">${escapeHtml(desc)}</div>
+                      </div>
+                    </a>`;
+                  })
+                  .join('')
+          }
+        </div>
+      </div>
+    </section>
+
+    <!-- 07 SUPPORT & TICKETS -->
+    <section id="sec-support" class="acc-panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px">
+        <div>
+          <h2 style="margin:0 0 4px;font-size:20px">Zuup Support &amp; Helpdesk</h2>
+          <p style="margin:0;font-size:13px;color:var(--muted)">Submit a ticket directly with your Zuup identity or open the RaiseATicket portal.</p>
+        </div>
+        <a href="https://zuup.raiseaticket.com/#/dashboard" target="_blank" rel="noopener" class="btn btn-primary" style="font-size:12px">Open RaiseATicket Portal ↗</a>
+      </div>
+
+      <div class="grid-2" style="align-items:start;margin-bottom:20px">
+        <div class="card">
+          <h3 style="margin:0 0 14px;font-size:16px">Submit a Support Ticket</h3>
+          <form onsubmit="submitUserTicket(event)">
+            <div class="field"><label for="tkt-subj">Subject</label><input id="tkt-subj" required placeholder="Short summary of your request" /></div>
+            <div class="grid-2" style="gap:10px">
+              <div class="field">
+                <label for="tkt-cat">Category</label>
+                <select id="tkt-cat">
+                  <option value="auth">Account &amp; Passkeys</option>
+                  <option value="kyc">Aadhaar KYC</option>
+                  <option value="payments">Payments &amp; Billing</option>
+                  <option value="validate">Zuup Validate</option>
+                  <option value="code">Zuup Code IDE</option>
+                  <option value="general">General</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="tkt-pri">Priority</label>
+                <select id="tkt-pri">
+                  <option value="normal">Normal</option>
+                  <option value="high">High</option>
+                  <option value="urgent">Urgent</option>
+                  <option value="low">Low</option>
+                </select>
+              </div>
+            </div>
+            <div class="field"><label for="tkt-body">Description</label><textarea id="tkt-body" rows="4" required placeholder="Include any error message, app URL, or certificate code..."></textarea></div>
+            <button type="submit" id="tkt-btn" class="btn btn-primary btn-block">Create Support Ticket</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <h3 style="margin:0;font-size:16px">Your Tickets (${tickets.length})</h3>
+            <span class="mono" style="font-size:11px;color:var(--muted)">Handled by Zuup Support</span>
+          </div>
+          <div id="user-ticket-list" style="display:grid;gap:10px;max-height:420px;overflow-y:auto">
+            ${
+              tickets.length === 0
+                ? '<div style="padding:18px;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:13px;text-align:center">No support tickets yet.</div>'
+                : tickets
+                    .map(
+                      (t) => `<div style="padding:12px;border:1px solid var(--border);border-radius:8px;background:#07070a">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+                          <strong style="font-size:13px">${escapeHtml(t.subject)}</strong>
+                          <span class="badge ${t.status === 'resolved' || t.status === 'closed' ? 'badge-ok' : 'badge-warn'}" style="font-size:10px">${escapeHtml(t.status)}</span>
+                        </div>
+                        <div class="mono" style="font-size:11px;color:var(--muted);margin-bottom:8px">${escapeHtml(t.ticket_number)} · ${escapeHtml(t.category)} · ${escapeHtml(t.priority)}</div>
+                        <div style="display:grid;gap:6px">
+                          ${(t.messages || [])
+                            .slice(-3)
+                            .map(
+                              (m) => `<div style="font-size:12px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.03)">
+                                <span class="mono" style="font-size:10px;color:var(--accent)">${escapeHtml(m.author_name)} (${escapeHtml(m.author_role)})</span>: ${escapeHtml(m.body)}
+                              </div>`,
+                            )
+                            .join('')}
+                        </div>
+                      </div>`,
+                    )
+                    .join('')
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="padding:16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+          <div style="font-size:13px;color:var(--muted)">Embedded RaiseATicket Helpdesk (<code class="mono">zuup.raiseaticket.com</code>)</div>
+          <a href="https://zuup.raiseaticket.com/#/dashboard" target="_blank" rel="noopener" class="btn btn-secondary" style="padding:6px 10px;font-size:12px">Launch Fullscreen ↗</a>
+        </div>
+        <iframe src="https://zuup.raiseaticket.com/#/dashboard" title="Zuup Support Desk" style="width:100%;height:520px;border:1px solid var(--border);border-radius:8px;background:#050505"></iframe>
+        <div style="margin-top:8px;font-size:11px;color:var(--muted)">If your browser blocks the external frame due to RaiseATicket&apos;s X-Frame-Options policy, use <strong>Open RaiseATicket Portal ↗</strong> above or submit directly via the form on the left.</div>
+      </div>
+    </section>
+
+    <!-- 08 PRIVACY & DATA -->
+    <section id="sec-privacy" class="acc-panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2 style="margin:0 0 8px;font-size:17px">Zuup Newsletter</h2>
+          <p style="margin:0 0 16px;color:var(--muted);font-size:13px">Get product drops, hackathon invites, and engineering updates from Zuup directly in your inbox.</p>
+          <a href="https://joinzuup.substack.com" target="_blank" rel="noopener" class="btn btn-primary btn-block">Subscribe on Substack</a>
+        </div>
+        <div class="card" style="border-color:rgba(239,68,68,0.28)">
+          <h2 style="margin:0 0 8px;font-size:17px">Privacy, Compliance &amp; Account</h2>
+          <p style="margin:0 0 14px;color:var(--muted);font-size:13px">Export your personal data (DPDP / GDPR) or permanently delete your Zuup account and linked credentials.</p>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+            <a href="/api/account/export" class="btn btn-secondary" style="font-size:12px">Download My Data (JSON)</a>
+            <a href="/privacy" class="btn btn-secondary" style="font-size:12px">Privacy Policy</a>
+          </div>
+          <button type="button" class="btn btn-danger btn-block" onclick="deleteAccount()">Delete My Account</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
 <script>
 ${WEBAUTHN_CLIENT_HELPERS}
 function accMsg(msg, ok) {
@@ -855,27 +1246,135 @@ function accMsg(msg, ok) {
   el.className = 'alert ' + (ok ? 'alert-ok' : 'alert-err');
   el.textContent = msg;
 }
-function toggleProfileField(which) {
-  const box = document.getElementById('prof-' + which + '-box');
-  if (box) box.style.display = box.style.display === 'none' ? 'block' : 'none';
+function copyAccText(txt, label) {
+  navigator.clipboard.writeText(txt).then(() => accMsg(label || 'Copied', true)).catch(() => accMsg('Copy failed', false));
 }
-async function saveProfileField(key, inputId) {
-  const val = document.getElementById(inputId)?.value?.trim();
-  if (!val) return accMsg('Please enter a value first.', false);
+function switchAccSection(id) {
+  document.querySelectorAll('.acc-panel').forEach((p) => p.classList.remove('active'));
+  document.querySelectorAll('.acc-nav-btn').forEach((b) => b.classList.remove('active'));
+  document.querySelectorAll('.acc-mob-tabs button').forEach((b) => b.className = 'btn btn-secondary');
+  document.getElementById('sec-' + id)?.classList.add('active');
+  document.getElementById('nav-btn-' + id)?.classList.add('active');
+  const mob = document.getElementById('mob-btn-' + id);
+  if (mob) mob.className = 'btn btn-primary';
+  if (history.replaceState) history.replaceState(null, '', '#' + id);
+}
+(function initAccHash() {
+  const h = (window.location.hash || '').replace('#', '');
+  if (h && document.getElementById('sec-' + h)) switchAccSection(h);
+})();
+
+function toggleIdCardSide() {
+  const front = document.getElementById('id-card-front');
+  const back = document.getElementById('id-card-back');
+  const btn = document.getElementById('id-flip-btn');
+  const showBack = back.style.display === 'none';
+  front.style.display = showBack ? 'none' : 'block';
+  back.style.display = showBack ? 'block' : 'none';
+  if (btn) btn.textContent = showBack ? 'Front' : 'Details';
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  const canvas = document.getElementById('member-qr-canvas');
+  if (canvas && window.QRCode) {
+    window.QRCode.toCanvas(canvas, 'https://auth.zuup.dev/account?member=' + encodeURIComponent(${JSON.stringify(shortMemberId)}), {
+      width: 76,
+      margin: 1,
+      color: { dark: '#050505', light: '#ffffff' }
+    });
+  }
+  const card = document.getElementById('zuup-id-card');
+  const canTilt = window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (card && canTilt) {
+    card.addEventListener('mousemove', (e) => {
+      const r = card.getBoundingClientRect();
+      const rx = ((e.clientY - r.top) / r.height - 0.5) * -5;
+      const ry = ((e.clientX - r.left) / r.width - 0.5) * 6;
+      card.style.transform = 'rotateX(' + rx.toFixed(2) + 'deg) rotateY(' + ry.toFixed(2) + 'deg)';
+    });
+    card.addEventListener('mouseleave', () => { card.style.transform = ''; });
+  }
+});
+
+async function saveAllProfileDetails(e) {
+  e.preventDefault();
+  const btn = document.getElementById('det-save-btn');
+  btn.disabled = true;
+  btn.textContent = 'Saving...';
   try {
     const res = await fetch('/api/account/profile', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ [key]: val }),
+      body: JSON.stringify({
+        full_name: document.getElementById('det-name').value.trim(),
+        username: document.getElementById('det-user').value.trim(),
+        phone: document.getElementById('det-phone').value.trim(),
+        organization: document.getElementById('det-org').value.trim(),
+        mailing_address: document.getElementById('det-addr').value.trim(),
+        bio: document.getElementById('det-bio').value.trim(),
+      }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Could not save profile');
-    accMsg('Profile updated.', true);
-  } catch (e) {
-    accMsg(e.message, false);
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Could not save details');
+    accMsg('Profile details saved! Reloading...', true);
+    setTimeout(() => location.reload(), 650);
+  } catch (err) {
+    accMsg(err.message, false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Save Details';
   }
 }
+
+async function changePasswordInline(e) {
+  e.preventDefault();
+  const pw = document.getElementById('new-acc-pw').value;
+  try {
+    const res = await fetch('/api/account/password', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pw }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Password update failed');
+    document.getElementById('new-acc-pw').value = '';
+    accMsg('Password updated cleanly.', true);
+  } catch (err) {
+    accMsg(err.message, false);
+  }
+}
+
+async function submitUserTicket(e) {
+  e.preventDefault();
+  const btn = document.getElementById('tkt-btn');
+  btn.disabled = true;
+  btn.textContent = 'Submitting...';
+  try {
+    const res = await fetch('/api/account/tickets', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: document.getElementById('tkt-subj').value.trim(),
+        category: document.getElementById('tkt-cat').value,
+        priority: document.getElementById('tkt-pri').value,
+        body: document.getElementById('tkt-body').value.trim(),
+      }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Failed to submit ticket');
+    accMsg('Ticket ' + d.ticket.ticket_number + ' created!', true);
+    setTimeout(() => location.reload(), 700);
+  } catch (err) {
+    accMsg(err.message, false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Create Support Ticket';
+  }
+}
+
 async function revokeOtherSessions() {
   try {
     const res = await fetch('/api/account/sessions/revoke-others', { method: 'POST', credentials: 'same-origin' });
@@ -1005,7 +1504,20 @@ async function startDirectKyc() {
   }
 }
 </script>`;
-  return renderShell({ title: 'Account & Passkeys — Zuup Auth', body, showNav: true, showFooter: true });
+  return renderShell({
+    title: 'My Zuup Account & ID Card — Zuup Auth',
+    body,
+    showNav: true,
+    showFooter: true,
+    extraHead,
+    activeNav: 'account',
+    userBadge: {
+      email: user.email,
+      name: displayName,
+      role: user.role || 'member',
+      isStaff: Boolean(user.isStaff),
+    },
+  });
 }
 
 export function renderJoinPage(options: {
@@ -1039,15 +1551,15 @@ export function renderJoinPage(options: {
       </p>
 
       <div style="display:grid;gap:10px">
-        <div style="padding:14px;border-radius:6px;border:1px solid ${currentStep === 1 ? 'var(--accent)' : 'var(--border)'};background:${currentStep === 1 ? 'rgba(16,185,129,0.08)' : '#111114'}">
+        <div style="padding:14px;border-radius:6px;border:1px solid ${currentStep === 1 ? 'var(--accent)' : 'var(--border)'};background:${currentStep === 1 ? 'rgba(255,61,127,0.1)' : '#111114'}">
           <div class="mono" style="font-size:11px;color:${currentStep > 1 ? 'var(--accent)' : 'var(--muted)'}">STEP 01 ${currentStep > 1 ? '· COMPLETE' : ''}</div>
           <div style="font-size:14px;font-weight:600;margin-top:2px">Create or connect Zuup account</div>
         </div>
-        <div style="padding:14px;border-radius:6px;border:1px solid ${currentStep === 2 ? 'var(--accent)' : 'var(--border)'};background:${currentStep === 2 ? 'rgba(16,185,129,0.08)' : '#111114'}">
+        <div style="padding:14px;border-radius:6px;border:1px solid ${currentStep === 2 ? 'var(--accent)' : 'var(--border)'};background:${currentStep === 2 ? 'rgba(255,61,127,0.1)' : '#111114'}">
           <div class="mono" style="font-size:11px;color:${currentStep > 2 ? 'var(--accent)' : 'var(--muted)'}">STEP 02 ${currentStep > 2 ? '· COMPLETE' : ''}</div>
           <div style="font-size:14px;font-weight:600;margin-top:2px">Verify Aadhaar via MeriPehchaan</div>
         </div>
-        <div style="padding:14px;border-radius:6px;border:1px solid ${currentStep === 3 ? 'var(--accent)' : 'var(--border)'};background:${currentStep === 3 ? 'rgba(16,185,129,0.08)' : '#111114'}">
+        <div style="padding:14px;border-radius:6px;border:1px solid ${currentStep === 3 ? 'var(--accent)' : 'var(--border)'};background:${currentStep === 3 ? 'rgba(255,61,127,0.1)' : '#111114'}">
           <div class="mono" style="font-size:11px;color:${currentStep === 3 ? 'var(--accent)' : 'var(--muted)'}">STEP 03 ${currentStep === 3 ? '· VERIFIED' : ''}</div>
           <div style="font-size:14px;font-weight:600;margin-top:2px">Zuup Citizen Badge Issued</div>
         </div>
@@ -1316,7 +1828,7 @@ function openCheckout() {
     currency: ${JSON.stringify(currency)},
     name: ${JSON.stringify(siteName)},
     order_id: ${JSON.stringify(orderId)},
-    theme: { color: '#10b981' },
+    theme: { color: '#FF3D7F' },
     handler: async function(response) {
       const btn = document.getElementById('pay-btn');
       btn.disabled = true;
@@ -1359,15 +1871,16 @@ export function renderAdminDeniedPage(currentUrl: string): string {
   const loginRedirect = encodeURIComponent(`https://auth.zuup.dev/login?redirect_to=${encodeURIComponent(currentUrl)}`);
   return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1.0" /><title>Admin Access Required | Zuup</title><style>${BASE_CSS}</style></head>
+<head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1.0" /><title>Staff Access Required | Zuup</title><link rel="icon" type="image/png" href="/favicon.png" /><style>${BASE_CSS}</style></head>
 <body style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px">
-  <div class="card" style="max-width:420px;width:100%;text-align:center">
-    <div class="badge badge-err" style="margin-bottom:14px">403 · Admin Required</div>
-    <h1 style="margin:0 0 10px;font-size:20px">Administrator Access Required</h1>
-    <p style="margin:0 0 22px;font-size:13px;color:var(--muted)">Your current session does not hold administrator privileges for this control plane.</p>
+  <div class="card" style="max-width:440px;width:100%;text-align:center">
+    <div style="display:flex;justify-content:center;margin-bottom:16px"><span class="brand-mark">${ZUUP_LOGO_SVG}</span></div>
+    <div class="badge badge-err" style="margin-bottom:14px">403 · Staff Role Required</div>
+    <h1 style="margin:0 0 10px;font-size:20px">Control Plane Access Required</h1>
+    <p style="margin:0 0 22px;font-size:13px;color:var(--muted)">Your current account holds a standard Member role. Ask an Owner or Admin to assign Support, Assistant, Developer, or Admin access.</p>
     <div style="display:grid;gap:10px">
-      <a href="/api/logout?redirect_to=${loginRedirect}" class="btn btn-primary btn-block">Sign In with Admin Account</a>
-      <a href="https://zuup.dev" class="btn btn-secondary btn-block">Return to Zuup Home</a>
+      <a href="https://auth.zuup.dev/account" class="btn btn-primary btn-block">Open My Zuup Account</a>
+      <a href="https://auth.zuup.dev/api/logout?redirect_to=${loginRedirect}" class="btn btn-secondary btn-block">Switch Account</a>
     </div>
   </div>
 </body>

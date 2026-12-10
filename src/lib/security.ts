@@ -3,6 +3,17 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { importJWK, jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import type { AppEnv, AuthLogEntry, Env } from '../types';
 import { initSupabaseAdmin } from './supabase';
+import {
+  ALL_CONTROL_SECTIONS,
+  canAccessSection,
+  canManageRoles,
+  isStaffRole,
+  resolveAllowedSections,
+  resolveUserRole,
+  ROLE_DEFINITIONS,
+  type ControlSection,
+  type ZuupRole,
+} from './rbac';
 
 export const TABLE_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -180,16 +191,34 @@ export function extractBearerOrCookieToken(c: Context<AppEnv>): {
   return { token: cookieToken, fromHeader: false };
 }
 
-export function isAdminUser(env: Env, user: { email?: string | null; app_metadata?: Record<string, unknown> } | null | undefined): boolean {
-  if (!user) return false;
-  const email = (user.email || '').trim().toLowerCase();
-  const extraAdmins = (env.ADMIN_EMAIL || '')
+export interface StaffAccessContext {
+  authenticated: boolean;
+  isMachineSecret: boolean;
+  userId: string | null;
+  email: string;
+  name: string;
+  role: ZuupRole;
+  staffTitle: string;
+  allowedSections: ControlSection[];
+  canManageRoles: boolean;
+}
+
+function getExtraAdminEmails(env: Env): string[] {
+  return (env.ADMIN_EMAIL || '')
     .split(',')
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
-  const isOwnerEmail = email === 'jagrit@zuup.dev' || extraAdmins.includes(email);
-  const role = typeof user.app_metadata?.role === 'string' ? user.app_metadata.role : '';
-  return isOwnerEmail || role === 'admin' || role === 'superadmin';
+}
+
+export function isAdminUser(
+  env: Env,
+  user: { email?: string | null; app_metadata?: Record<string, unknown> } | null | undefined,
+): boolean {
+  if (!user) return false;
+  const role = resolveUserRole(getExtraAdminEmails(env), user);
+  if (isStaffRole(role)) return true;
+  const customPerms = user.app_metadata?.permissions;
+  return Array.isArray(customPerms) && customPerms.length > 0;
 }
 
 function matchesAnyConfiguredSecret(candidate: string | undefined, env: Env): boolean {
@@ -200,7 +229,7 @@ function matchesAnyConfiguredSecret(candidate: string | undefined, env: Env): bo
   return secrets.some((secret) => constantTimeEqual(candidate, secret));
 }
 
-export async function verifyAdminAccess(c: Context<AppEnv>): Promise<boolean> {
+export async function resolveStaffContext(c: Context<AppEnv>): Promise<StaffAccessContext | null> {
   const adminSecretHeader = c.req.header('x-admin-secret') || c.req.header('x-zuup-admin-secret');
   const apiKeyHeader = c.req.header('apikey');
   const querySecret = c.req.query('admin_secret') || c.req.query('secret');
@@ -214,29 +243,105 @@ export async function verifyAdminAccess(c: Context<AppEnv>): Promise<boolean> {
     matchesAnyConfiguredSecret(apiKeyHeader, c.env) ||
     matchesAnyConfiguredSecret(bearerToken, c.env)
   ) {
-    return true;
+    return {
+      authenticated: true,
+      isMachineSecret: true,
+      userId: null,
+      email: 'jagrit@zuup.dev',
+      name: 'System Admin',
+      role: 'owner',
+      staffTitle: 'System Owner',
+      allowedSections: [...ALL_CONTROL_SECTIONS],
+      canManageRoles: true,
+    };
   }
 
-  const token = bearerToken || queryToken || sessionCookie;
-  if (!token || !c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) {
-    return false;
+  // Collect all unique session tokens so an older host-scoped cookie cannot shadow a valid one
+  const candidates: string[] = [];
+  if (bearerToken) candidates.push(bearerToken);
+  if (queryToken && !candidates.includes(queryToken)) candidates.push(queryToken);
+  if (sessionCookie && !candidates.includes(sessionCookie)) candidates.push(sessionCookie);
+  const cookieHeader = c.req.header('Cookie') || '';
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() === '__Secure-zuup_session') {
+      const val = decodeURIComponent(part.slice(eq + 1).trim());
+      if (val && !candidates.includes(val)) candidates.push(val);
+    }
   }
 
-  try {
-    const supabaseAdmin = initSupabaseAdmin(c.env);
-    const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(token);
-    if (authError || !authData?.user) return false;
+  if (candidates.length === 0 || !c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return null;
+  }
 
-    if (isAdminUser(c.env, authData.user)) {
+  const supabaseAdmin = initSupabaseAdmin(c.env);
+  for (const token of candidates) {
+    try {
+      const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(token);
+      if (authError || !authData?.user) continue;
+
+      const user = authData.user;
+      const role = resolveUserRole(getExtraAdminEmails(c.env), user);
+      const customPerms = user.app_metadata?.permissions;
+      const allowedSections = resolveAllowedSections(role, customPerms);
+      if (!isStaffRole(role) && allowedSections.length === 0) {
+        return null;
+      }
+
       if (queryToken && !sessionCookie) {
         await setSSOCookie(c, queryToken);
       }
-      return true;
+
+      const meta = (user.user_metadata || {}) as Record<string, unknown>;
+      const staffTitle =
+        typeof user.app_metadata?.staff_title === 'string' && user.app_metadata.staff_title.trim()
+          ? user.app_metadata.staff_title.trim()
+          : ROLE_DEFINITIONS[role].label;
+
+      return {
+        authenticated: true,
+        isMachineSecret: false,
+        userId: user.id,
+        email: user.email || '',
+        name: String(meta.full_name || meta.name || user.email?.split('@')[0] || 'Staff'),
+        role,
+        staffTitle,
+        allowedSections,
+        canManageRoles: canManageRoles(role),
+      };
+    } catch {
+      // Try next token candidate
     }
-    return false;
-  } catch {
-    return false;
   }
+  return null;
+}
+
+export async function verifyAdminAccess(c: Context<AppEnv>, requiredSection?: ControlSection): Promise<boolean> {
+  const ctx = await resolveStaffContext(c);
+  if (!ctx) return false;
+  if (!requiredSection) return true;
+  return ctx.isMachineSecret || ctx.allowedSections.includes(requiredSection) || canAccessSection(ctx.role, requiredSection);
+}
+
+export async function requireStaffSection(
+  c: Context<AppEnv>,
+  section: ControlSection,
+): Promise<{ ok: true; staff: StaffAccessContext } | { ok: false; response: Response }> {
+  const staff = await resolveStaffContext(c);
+  if (!staff) {
+    return { ok: false, response: c.json({ error: 'Unauthorized' }, 401) };
+  }
+  if (!staff.isMachineSecret && !staff.allowedSections.includes(section)) {
+    return {
+      ok: false,
+      response: c.json(
+        { error: `Forbidden: role '${staff.role}' does not have access to '${section}'` },
+        403,
+      ),
+    };
+  }
+  return { ok: true, staff };
 }
 
 export async function verifyTurnstile(c: Context<AppEnv>, token?: string): Promise<boolean> {
@@ -300,7 +405,7 @@ export async function verifyRazorpaySignature(
   const body = `${orderId}|${paymentId}`;
   const key = await crypto.subtle.importKey(
     'raw',
-    new TextEncoder().encode(secret),
+    new TextEncoder().encode(secret.trim()),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign'],

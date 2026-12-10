@@ -137,7 +137,7 @@ paymentsRoutes.post('/api/payments/create-session', async (c) => {
     return c.json({ error: 'Razorpay keys not configured on gateway' }, 500);
   }
 
-  const authString = btoa(`${c.env.RAZORPAY_KEY_ID}:${c.env.RAZORPAY_KEY_SECRET}`);
+  const authString = btoa(`${c.env.RAZORPAY_KEY_ID.trim()}:${c.env.RAZORPAY_KEY_SECRET.trim()}`);
   const response = await fetch('https://api.razorpay.com/v1/orders', {
     method: 'POST',
     headers: {
@@ -195,7 +195,7 @@ paymentsRoutes.get('/pay', async (c) => {
       amountPaise: session.amount,
       currency: session.currency || 'INR',
       siteName: session.site_name || 'Zuup',
-      razorpayKeyId: c.env.RAZORPAY_KEY_ID || '',
+      razorpayKeyId: (c.env.RAZORPAY_KEY_ID || '').trim(),
       alreadyPaid: session.status === 'paid',
     }),
   );

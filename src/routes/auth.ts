@@ -17,6 +17,8 @@ import {
 } from '../lib/security';
 import { initSupabaseAdmin, initSupabaseAnon } from '../lib/supabase';
 import { handleSSORedirect } from '../lib/oauthClients';
+import { isStaffRole, resolveUserRole, ROLE_DEFINITIONS } from '../lib/rbac';
+import { createSupportTicket, listUserTickets, updateSupportTicket } from '../lib/tickets';
 import {
   b64uDecode,
   b64uEncode,
@@ -351,10 +353,29 @@ authRoutes.get('/account', async (c) => {
 
   let passkeys: Array<{ id: string; label: string; alg: number; created_at: string; last_used_at: string | null }> = [];
   let kycRecord: Record<string, unknown> | null = null;
-  let loginHistory: Array<{ action: string; status: string; site?: string; ip?: string; created_at: string }> = [];
+  let loginHistory: Array<{ action: string; status: string; site?: string; ip?: string; country?: string; created_at: string }> = [];
+  let fullUserMeta: Record<string, unknown> = ((authed.user?.user_metadata || {}) as Record<string, unknown>);
+  let appMeta: Record<string, unknown> = ((authed.user?.app_metadata || {}) as Record<string, unknown>);
+  let createdAt = String(authed.user?.created_at || '');
+  let lastSignInAt = String(authed.user?.last_sign_in_at || '');
+  let providers: string[] = [];
 
   if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
     const admin = initSupabaseAdmin(c.env);
+    try {
+      const { data: freshUser } = await admin.auth.admin.getUserById(authed.id);
+      if (freshUser?.user) {
+        fullUserMeta = (freshUser.user.user_metadata || {}) as Record<string, unknown>;
+        appMeta = (freshUser.user.app_metadata || {}) as Record<string, unknown>;
+        createdAt = String(freshUser.user.created_at || createdAt);
+        lastSignInAt = String(freshUser.user.last_sign_in_at || lastSignInAt);
+        providers = Array.isArray(freshUser.user.identities)
+          ? freshUser.user.identities.map((i) => String(i.provider || 'email'))
+          : [];
+      }
+    } catch {
+      // Keep token payload metadata
+    }
     try {
       const { data: pkRows } = await admin
         .from('user_passkeys')
@@ -368,7 +389,7 @@ authRoutes.get('/account', async (c) => {
     try {
       const { data: kyc } = await admin
         .from('kyc_verifications')
-        .select('verified_name, masked_aadhaar, dob, gender, verified_at, provider')
+        .select('verified_name, masked_aadhaar, dob, gender, address, care_of, verified_at, provider')
         .eq('user_id', authed.id)
         .maybeSingle();
       if (kyc) kycRecord = kyc as Record<string, unknown>;
@@ -377,14 +398,50 @@ authRoutes.get('/account', async (c) => {
     }
     try {
       const { data: logs } = await admin
-        .from('auth_logs')
-        .select('action, status, site, ip, created_at')
-        .eq('user_id', authed.id)
+        .from('auth_audit_logs')
+        .select('action, status, client_name, app_origin, ip_address, country, created_at')
+        .eq('user_email', authed.email)
         .order('created_at', { ascending: false })
-        .limit(10);
-      if (logs) loginHistory = logs as typeof loginHistory;
+        .limit(20);
+      if (logs && logs.length > 0) {
+        loginHistory = logs.map((l) => ({
+          action: String(l.action || 'auth'),
+          status: String(l.status || 'success'),
+          site: String(l.app_origin || l.client_name || 'auth.zuup.dev'),
+          ip: String(l.ip_address || ''),
+          country: String(l.country || ''),
+          created_at: String(l.created_at || new Date().toISOString()),
+        }));
+      }
     } catch {
       // Optional table query guard
+    }
+  }
+
+  if (loginHistory.length === 0 && c.env.ZUUP_OAUTH) {
+    try {
+      const rawLogs = await c.env.ZUUP_OAUTH.get('auth_recent_logs');
+      if (rawLogs) {
+        const parsed = JSON.parse(rawLogs) as Array<Record<string, unknown>>;
+        const lowerEmail = authed.email.toLowerCase();
+        loginHistory = parsed
+          .filter(
+            (l) =>
+              String(l.user_id || '') === authed.id ||
+              String(l.email || l.user_email || '').toLowerCase() === lowerEmail,
+          )
+          .slice(0, 20)
+          .map((l) => ({
+            action: String(l.action || 'auth'),
+            status: String(l.status || 'success'),
+            site: String(l.app_origin || l.site || l.client_name || 'auth.zuup.dev'),
+            ip: String(l.ip_address || l.ip || ''),
+            country: String(l.country || ''),
+            created_at: String(l.created_at || new Date().toISOString()),
+          }));
+      }
+    } catch {
+      // Ignore KV log fallback error
     }
   }
 
@@ -398,14 +455,37 @@ authRoutes.get('/account', async (c) => {
     }
   }
 
+  const tickets = await listUserTickets(c.env, authed.id, authed.email);
+  const extraAdmins = (c.env.ADMIN_EMAIL || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  const role = resolveUserRole(extraAdmins, { email: authed.email, app_metadata: appMeta });
+  const roleInfo = ROLE_DEFINITIONS[role];
+  const staffTitle =
+    typeof appMeta.staff_title === 'string' && appMeta.staff_title.trim()
+      ? appMeta.staff_title.trim()
+      : roleInfo.label;
+
   c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
   return c.html(
     renderAccountPage({
-      user: authed,
+      user: {
+        ...authed,
+        role,
+        roleLabel: roleInfo.label,
+        staffTitle,
+        isStaff: isStaffRole(role) || (Array.isArray(appMeta.permissions) && appMeta.permissions.length > 0),
+        userMetadata: fullUserMeta,
+        providers,
+        createdAt,
+        lastSignInAt,
+      },
       passkeys,
       kyc: kycRecord,
       loginHistory,
       toolboxItems,
+      tickets,
       currentIp: c.req.header('cf-connecting-ip') || 'Edge',
       userAgent: c.req.header('user-agent') || 'Browser',
       turnstileSiteKey: getSiteKey(c.env),
@@ -1221,8 +1301,9 @@ authRoutes.get('/api/account/export', async (c) => {
   const [{ data: passkeys }, { data: kyc }, { data: logs }] = await Promise.all([
     admin.from('user_passkeys').select('id, label, alg, created_at, last_used_at').eq('user_id', authed.id),
     admin.from('kyc_verifications').select('verified_name, masked_aadhaar, dob, gender, verified_at, provider').eq('user_id', authed.id).maybeSingle(),
-    admin.from('auth_logs').select('action, status, site, ip, created_at').eq('user_id', authed.id).order('created_at', { ascending: false }).limit(50),
+    admin.from('auth_audit_logs').select('action, status, client_name, app_origin, ip_address, country, created_at').eq('user_email', authed.email).order('created_at', { ascending: false }).limit(50),
   ]);
+  const tickets = await listUserTickets(c.env, authed.id, authed.email);
   c.header('Content-Disposition', 'attachment; filename="zuup-account-data.json"');
   return c.json({
     exported_at: new Date().toISOString(),
@@ -1230,6 +1311,7 @@ authRoutes.get('/api/account/export', async (c) => {
     kyc: kyc || null,
     passkeys: passkeys || [],
     recent_activity: logs || [],
+    support_tickets: tickets,
   });
 });
 
@@ -1250,26 +1332,108 @@ authRoutes.post('/api/account/delete', async (c) => {
 authRoutes.post('/api/account/profile', async (c) => {
   const authed = await resolveAuthenticatedUser(c);
   if (!authed) return c.json({ error: 'Authentication required' }, 401);
-  const body = (await c.req.json()) as { full_name?: string; mailing_address?: string; phone?: string };
+  const body = (await c.req.json()) as {
+    full_name?: string;
+    username?: string;
+    mailing_address?: string;
+    phone?: string;
+    organization?: string;
+    bio?: string;
+  };
   const admin = initSupabaseAdmin(c.env);
   const { data: userRes } = await admin.auth.admin.getUserById(authed.id);
   const existingMeta = (userRes?.user?.user_metadata || {}) as Record<string, unknown>;
+  const cleanStr = (v: unknown, max = 240) => String(v ?? '').trim().slice(0, max);
   const updatedMeta = {
     ...existingMeta,
-    ...(body.full_name !== undefined ? { full_name: String(body.full_name).trim() } : {}),
-    ...(body.mailing_address !== undefined ? { mailing_address: String(body.mailing_address).trim() } : {}),
-    ...(body.phone !== undefined ? { phone: String(body.phone).trim() } : {}),
+    ...(body.full_name !== undefined ? { full_name: cleanStr(body.full_name, 120), name: cleanStr(body.full_name, 120) } : {}),
+    ...(body.username !== undefined ? { username: cleanStr(body.username, 40).replace(/[^a-zA-Z0-9._-]/g, '').toLowerCase() } : {}),
+    ...(body.mailing_address !== undefined ? { mailing_address: cleanStr(body.mailing_address, 300) } : {}),
+    ...(body.phone !== undefined ? { phone: cleanStr(body.phone, 40) } : {}),
+    ...(body.organization !== undefined ? { organization: cleanStr(body.organization, 120) } : {}),
+    ...(body.bio !== undefined ? { bio: cleanStr(body.bio, 400) } : {}),
   };
   const { error } = await admin.auth.admin.updateUserById(authed.id, { user_metadata: updatedMeta });
   if (error) return c.json({ error: error.message }, 400);
+  await recordAuthLog(c, { action: 'profile_update', status: 'success', email: authed.email, user_id: authed.id });
   return c.json({ success: true, user_metadata: updatedMeta });
 });
 
 authRoutes.post('/api/account/sessions/revoke-others', async (c) => {
   const authed = await resolveAuthenticatedUser(c);
   if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const tokens = extractAllSessionTokens(c);
+  if (tokens[0] && c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const admin = initSupabaseAdmin(c.env);
+      await admin.auth.admin.signOut(tokens[0], 'others');
+    } catch {
+      // Non-fatal if token format doesn't support global signOut scope
+    }
+  }
   await recordAuthLog(c, { action: 'sessions_revoke_others', status: 'success', email: authed.email, user_id: authed.id });
   return c.json({ success: true, message: 'All other sessions signed out.' });
+});
+
+authRoutes.get('/api/account/tickets', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const tickets = await listUserTickets(c.env, authed.id, authed.email);
+  return c.json({ tickets });
+});
+
+authRoutes.post('/api/account/tickets', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const body = (await c.req.json()) as {
+    subject?: string;
+    category?: string;
+    priority?: string;
+    body?: string;
+  };
+  if (!body.subject?.trim() || !body.body?.trim()) {
+    return c.json({ error: 'Subject and description are required' }, 400);
+  }
+  const ticket = await createSupportTicket(c.env, {
+    user_id: authed.id,
+    user_email: authed.email,
+    user_name: authed.name,
+    subject: body.subject,
+    category: body.category,
+    priority: body.priority,
+    body: body.body,
+    author_role: 'member',
+  });
+  await recordAuthLog(c, {
+    action: 'support_ticket_create',
+    status: 'success',
+    email: authed.email,
+    user_id: authed.id,
+    details: { ticket_number: ticket.ticket_number },
+  });
+  return c.json({ success: true, ticket }, 201);
+});
+
+authRoutes.post('/api/account/tickets/:id/reply', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const id = c.req.param('id');
+  const mine = await listUserTickets(c.env, authed.id, authed.email);
+  if (!mine.some((t) => t.id === id || t.ticket_number === id)) {
+    return c.json({ error: 'Ticket not found' }, 404);
+  }
+  const { body } = (await c.req.json()) as { body?: string };
+  if (!body || !body.trim()) return c.json({ error: 'Reply cannot be empty' }, 400);
+  const updated = await updateSupportTicket(c.env, id, {
+    status: 'open',
+    reply: {
+      author_email: authed.email,
+      author_name: authed.name,
+      author_role: 'member',
+      body,
+    },
+  });
+  return c.json({ success: true, ticket: updated });
 });
 
 authRoutes.get('/api/toolbox', async (c) => {

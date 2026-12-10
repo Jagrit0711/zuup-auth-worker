@@ -7,6 +7,7 @@ export function renderAdminConsole(): string {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zuup Control Plane — dash.zuup.dev</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -163,8 +164,22 @@ export function renderAdminConsole(): string {
       background: linear-gradient(180deg, #ff5f96 0%, #FF3D7F 100%);
       transition: height 260ms var(--ease-out), opacity 140ms ease;
     }
-    .bar-fill.teal { background: linear-gradient(180deg, #4ade80 0%, #22c55e 100%); }
+    .bar-fill.teal { background: linear-gradient(180deg, #f4f4f5 0%, #71717a 100%); }
     .bar-fill.blue { background: linear-gradient(180deg, #60a5fa 0%, #38bdf8 100%); }
+    .pill-filter {
+      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 500;
+      border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--muted);
+      cursor: pointer; transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease, transform 120ms var(--ease-out);
+    }
+    .pill-filter:hover { color: var(--ink); border-color: rgba(255,255,255,0.28); }
+    .pill-filter.active { background: var(--accent-soft); color: #ffc1d6; border-color: var(--accent-border); }
+    .pill-filter:active { transform: scale(0.97); }
+    .perm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .perm-chip {
+      display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: #07070a; font-size: 12px; cursor: pointer;
+    }
+    .support-frame { width: 100%; height: 640px; border: 1px solid var(--border); border-radius: var(--radius-card); background: #ffffff; }
     .bar-axis { display: flex; justify-content: space-between; font-size: 10px; font-family: var(--mono); color: #71717a; margin-top: 6px; }
 
     .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); }
@@ -289,31 +304,36 @@ export function renderAdminConsole(): string {
 
         <div class="cp-group-label">Observability</div>
         <nav class="cp-nav">
-          <button :class="{ active: tab === 'overview' }" @click="setTab('overview')"><span>Overview</span><span class="nav-count">01</span></button>
-          <button :class="{ active: tab === 'telemetry' }" @click="setTab('telemetry')"><span>Cloudflare Logs</span><span class="nav-count" x-text="telemetry.summary?.totalLogs ?? 'live'"></span></button>
-          <button :class="{ active: tab === 'reports' }" @click="setTab('reports')"><span>Supabase Reports</span><span class="nav-count" x-text="sbReports.reports?.latestMau !== undefined ? sbReports.reports.latestMau + ' MAU' : 'pg'"></span></button>
-          <button :class="{ active: tab === 'status' }" @click="setTab('status')"><span>Status &amp; Uptime</span><span class="nav-count" x-text="statusSummaryLabel()"></span></button>
+          <button x-show="canAccess('overview')" :class="{ active: tab === 'overview' }" @click="setTab('overview')"><span>Overview</span><span class="nav-count">01</span></button>
+          <button x-show="canAccess('telemetry')" :class="{ active: tab === 'telemetry' }" @click="setTab('telemetry')"><span>Cloudflare Logs</span><span class="nav-count" x-text="telemetry.summary?.totalLogs ?? 'live'"></span></button>
+          <button x-show="canAccess('reports')" :class="{ active: tab === 'reports' }" @click="setTab('reports')"><span>Supabase Reports</span><span class="nav-count" x-text="sbReports.reports?.latestMau !== undefined ? sbReports.reports.latestMau + ' MAU' : 'pg'"></span></button>
+          <button x-show="canAccess('status')" :class="{ active: tab === 'status' }" @click="setTab('status')"><span>Status &amp; Uptime</span><span class="nav-count" x-text="statusSummaryLabel()"></span></button>
         </nav>
 
         <div class="cp-group-label">Data &amp; Identity</div>
         <nav class="cp-nav">
-          <button :class="{ active: tab === 'tables' }" @click="setTab('tables')"><span>Database Explorer</span><span class="nav-count" x-text="tables.length">0</span></button>
-          <button :class="{ active: tab === 'sql' }" @click="setTab('sql')"><span>SQL Studio</span><span class="nav-count">pg</span></button>
-          <button :class="{ active: tab === 'users' }" @click="setTab('users')"><span>Users &amp; RBAC</span><span class="nav-count" x-text="metrics.totalUsers || 0">0</span></button>
-          <button :class="{ active: tab === 'kyc' }" @click="setTab('kyc')"><span>MeriPehchaan KYC</span><span class="nav-count" x-text="kycLinks.length || metrics.kycVerifiedCount || 0">0</span></button>
-          <button :class="{ active: tab === 'oauth' }" @click="setTab('oauth')"><span>OAuth &amp; OIDC</span><span class="nav-count" x-text="oauthApps.length">0</span></button>
+          <button x-show="canAccess('tables')" :class="{ active: tab === 'tables' }" @click="setTab('tables')"><span>Database Explorer</span><span class="nav-count" x-text="tables.length">0</span></button>
+          <button x-show="canAccess('sql')" :class="{ active: tab === 'sql' }" @click="setTab('sql')"><span>SQL Studio</span><span class="nav-count">pg</span></button>
+          <button x-show="canAccess('users')" :class="{ active: tab === 'users' }" @click="setTab('users')"><span>Users &amp; RBAC</span><span class="nav-count" x-text="metrics.totalUsers || 0">0</span></button>
+          <button x-show="canAccess('kyc')" :class="{ active: tab === 'kyc' }" @click="setTab('kyc')"><span>MeriPehchaan KYC</span><span class="nav-count" x-text="kycLinks.length || metrics.kycVerifiedCount || 0">0</span></button>
+          <button x-show="canAccess('oauth')" :class="{ active: tab === 'oauth' }" @click="setTab('oauth')"><span>OAuth &amp; OIDC</span><span class="nav-count" x-text="oauthApps.length">0</span></button>
         </nav>
 
         <div class="cp-group-label">Operations</div>
         <nav class="cp-nav">
-          <button :class="{ active: tab === 'payments' }" @click="setTab('payments')"><span>Bills &amp; Payments</span><span class="nav-count" x-text="(metrics.totalPayments || 0) + (bills.length || 0)">0</span></button>
-          <button :class="{ active: tab === 'logs' }" @click="setTab('logs')"><span>Auth Audit Logs</span><span class="nav-count" x-text="logs.length">0</span></button>
-          <button :class="{ active: tab === 'toolbox' }" @click="setTab('toolbox')"><span>Toolbox Manager</span><span class="nav-count" x-text="toolboxItems.length">0</span></button>
-          <button :class="{ active: tab === 'infra' }" @click="setTab('infra')"><span>Edge Bindings</span><span class="nav-count" x-text="infra.colo || 'edge'">edge</span></button>
+          <button x-show="canAccess('payments')" :class="{ active: tab === 'payments' }" @click="setTab('payments')"><span>Bills &amp; Payments</span><span class="nav-count" x-text="(metrics.totalPayments || 0) + (bills.length || 0)">0</span></button>
+          <button x-show="canAccess('support')" :class="{ active: tab === 'support' }" @click="setTab('support')"><span>Support &amp; Tickets</span><span class="nav-count" x-text="openTicketsCount()">0</span></button>
+          <button x-show="canAccess('logs')" :class="{ active: tab === 'logs' }" @click="setTab('logs')"><span>Auth Audit Logs</span><span class="nav-count" x-text="logs.length">0</span></button>
+          <button x-show="canAccess('toolbox')" :class="{ active: tab === 'toolbox' }" @click="setTab('toolbox')"><span>Toolbox Manager</span><span class="nav-count" x-text="toolboxItems.length">0</span></button>
+          <button x-show="canAccess('infra')" :class="{ active: tab === 'infra' }" @click="setTab('infra')"><span>Edge Bindings</span><span class="nav-count" x-text="infra.colo || 'edge'">edge</span></button>
         </nav>
       </div>
 
       <div style="border-top:1px solid var(--border);padding-top:14px;display:grid;gap:8px;margin-top:16px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <span class="badge" style="font-size:10px" x-text="staffTitle || roleLabel(staffRole)"></span>
+          <span class="mono" style="font-size:10px;color:var(--muted)" x-text="allowedSections.length + ' tabs'"></span>
+        </div>
         <div class="mono" style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis" x-text="adminEmail"></div>
         <a href="https://auth.zuup.dev/account" class="btn btn-secondary btn-sm btn-block">My Account &amp; Passkeys</a>
         <a href="https://auth.zuup.dev/api/logout?redirect_to=https://zuup.dev" class="btn btn-secondary btn-sm btn-block">Sign Out</a>
@@ -325,6 +345,7 @@ export function renderAdminConsole(): string {
         <div style="display:flex;align-items:center;gap:12px;min-width:0">
           <button class="btn btn-secondary btn-sm" @click="mobileMenu = !mobileMenu">Menu</button>
           <strong style="font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" x-text="tabTitles[tab]"></strong>
+          <span class="badge" style="font-size:10px" x-text="roleLabel(staffRole)"></span>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
           <button class="cmd-trigger" @click="toggleCmd()" title="Quick Jump (Cmd+K)">
@@ -356,12 +377,13 @@ export function renderAdminConsole(): string {
         <!-- 01 OVERVIEW -->
         <section x-show="tab === 'overview'">
           <div class="quick-actions">
-            <button class="btn btn-primary" @click="openCreateBillModal()">Create Bill / Invoice</button>
-            <button class="btn btn-secondary" @click="openCreatePayLinkModal()">Generate Payment Link</button>
-            <button class="btn btn-secondary" @click="openCreateKycLinkModal()">Send One-Time KYC Link</button>
-            <button class="btn btn-secondary" @click="modal = { type: 'createUser', data: { email: '', password: '', full_name: '', role: 'user' } }">Add User</button>
-            <button class="btn btn-secondary" @click="setTab('telemetry')">Open Worker Logs</button>
-            <button class="btn btn-secondary" @click="setTab('status')">Live Status</button>
+            <button x-show="canAccess('payments')" class="btn btn-primary" @click="openCreateBillModal()">Create Bill / Invoice</button>
+            <button x-show="canAccess('payments')" class="btn btn-secondary" @click="openCreatePayLinkModal()">Generate Payment Link</button>
+            <button x-show="canAccess('kyc')" class="btn btn-secondary" @click="openCreateKycLinkModal()">Send One-Time KYC Link</button>
+            <button x-show="canManageRoles && canAccess('users')" class="btn btn-secondary" @click="modal = { type: 'createUser', data: { email: '', password: '', full_name: '', role: 'member', staff_title: '' } }">Add User / Staff</button>
+            <button x-show="canAccess('support')" class="btn btn-secondary" @click="setTab('support')">Support Queue</button>
+            <button x-show="canAccess('telemetry')" class="btn btn-secondary" @click="setTab('telemetry')">Open Worker Logs</button>
+            <button x-show="canAccess('status')" class="btn btn-secondary" @click="setTab('status')">Live Status</button>
           </div>
 
           <div class="kpi-grid">
@@ -967,6 +989,11 @@ export function renderAdminConsole(): string {
 
         <!-- 07 BILLS & PAYMENTS -->
         <section x-show="tab === 'payments'">
+          <template x-if="razorpayError">
+            <div class="card" style="margin-bottom:16px;border-color:rgba(239,68,68,0.45);background:rgba(239,68,68,0.1);color:#fecaca;font-size:13px">
+              <strong>Razorpay API Notice:</strong> <span x-text="razorpayError"></span>
+            </div>
+          </template>
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px">
             <div class="sub-tabs" style="margin:0">
               <button class="btn" :class="billingSub === 'bills' ? 'btn-primary' : 'btn-secondary'" @click="billingSub='bills'">Bills &amp; Invoices (<span x-text="bills.length"></span>)</button>
@@ -1008,7 +1035,7 @@ export function renderAdminConsole(): string {
 
           <div class="tbl-wrap" x-show="billingSub === 'links'">
             <table>
-              <thead><tr><th>Purpose</th><th>Customer</th><th>Amount</th><th>Status</th><th>Link</th><th>Created</th></tr></thead>
+              <thead><tr><th>Purpose</th><th>Customer</th><th>Amount</th><th>Status</th><th>Actions</th><th>Created</th></tr></thead>
               <tbody>
                 <template x-if="paymentLinks.length === 0"><tr><td colspan="6" style="color:var(--muted);text-align:center;padding:24px">No payment links yet.</td></tr></template>
                 <template x-for="l in paymentLinks" :key="l.id">
@@ -1016,11 +1043,12 @@ export function renderAdminConsole(): string {
                     <td x-text="l.description || l.title || 'Payment Link'"></td>
                     <td class="mono" style="font-size:12px" x-text="l.customer_email || l.customer_name || '—'"></td>
                     <td class="mono" x-text="(l.currency || 'INR') + ' ' + l.amount"></td>
-                    <td><span class="badge" :class="l.status === 'paid' ? 'badge-ok' : 'badge-warn'" x-text="l.status || 'created'"></span></td>
+                    <td><span class="badge" :class="l.status === 'paid' ? 'badge-ok' : (l.status === 'cancelled' || l.status === 'expired' ? 'badge-err' : 'badge-warn')" x-text="l.status || 'created'"></span></td>
                     <td>
-                      <div style="display:flex;gap:6px" x-show="l.short_url">
-                        <a :href="l.short_url" target="_blank" class="btn btn-secondary btn-sm">Open</a>
-                        <button class="btn btn-secondary btn-sm" @click="copyText(l.short_url)">Copy</button>
+                      <div style="display:flex;gap:6px;flex-wrap:wrap">
+                        <a x-show="l.short_url" :href="l.short_url" target="_blank" class="btn btn-secondary btn-sm">Open</a>
+                        <button x-show="l.short_url" class="btn btn-secondary btn-sm" @click="copyText(l.short_url)">Copy</button>
+                        <button x-show="l.status === 'created'" class="btn btn-danger btn-sm" @click="cancelPaymentLink(l.id)">Cancel</button>
                       </div>
                     </td>
                     <td class="mono" x-text="fmtDate(l.created_at)"></td>
@@ -1106,28 +1134,38 @@ export function renderAdminConsole(): string {
 
         <!-- 09 USERS & RBAC -->
         <section x-show="tab === 'users'">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px">
-            <input class="inp" type="search" x-model="userQuery" placeholder="Filter users by email, name, or ID..." style="width:320px" />
-            <button class="btn btn-primary" @click="modal = { type: 'createUser', data: { email: '', password: '', full_name: '', role: 'user' } }">Create User</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px">
+            <input class="inp" type="search" x-model="userQuery" placeholder="Filter users by email, role, title, or ID..." style="width:320px" />
+            <button x-show="canManageRoles" class="btn btn-primary" @click="modal = { type: 'createUser', data: { email: '', password: '', full_name: '', role: 'member', staff_title: '' } }">Create User / Staff</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+            <template x-for="rf in ['all','staff','owner','superadmin','admin','developer','support','assistant','moderator','member']" :key="rf">
+              <button class="pill-filter" :class="{ active: userRoleFilter === rf }" @click="userRoleFilter = rf" x-text="rf === 'all' ? 'All (' + users.length + ')' : (rf === 'staff' ? 'All Staff' : roleLabel(rf))"></button>
+            </template>
           </div>
           <div class="tbl-wrap">
             <table>
-              <thead><tr><th>Email</th><th>Name</th><th>Role</th><th>Passkeys</th><th>KYC</th><th>Last Sign In</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Email</th><th>Name &amp; Title</th><th>Role</th><th>Passkeys</th><th>KYC</th><th>Last Sign In</th><th>Actions</th></tr></thead>
               <tbody>
                 <template x-for="u in filteredUsers()" :key="u.id">
                   <tr>
                     <td class="mono" x-text="u.email"></td>
-                    <td x-text="u.user_metadata?.full_name || u.user_metadata?.name || '—'"></td>
-                    <td><span class="badge" :class="u.app_metadata?.role === 'admin' ? '' : 'badge-info'" x-text="u.app_metadata?.role || 'member'"></span></td>
+                    <td>
+                      <div x-text="u.user_metadata?.full_name || u.user_metadata?.name || '—'"></div>
+                      <div class="mono" style="font-size:11px;color:var(--muted)" x-show="u.app_metadata?.staff_title" x-text="u.app_metadata?.staff_title"></div>
+                    </td>
+                    <td>
+                      <span class="badge" :class="['owner','superadmin','admin'].includes(u.app_metadata?.role) ? '' : (u.app_metadata?.role && u.app_metadata?.role !== 'member' ? 'badge-info' : 'badge-warn')" x-text="roleLabel(u.app_metadata?.role || 'member')"></span>
+                    </td>
                     <td class="mono" x-text="(u.passkey_count || 0) + ' key(s)'"></td>
                     <td><span class="badge" :class="u.user_metadata?.aadhaar_verified ? 'badge-ok' : 'badge-warn'" x-text="u.user_metadata?.aadhaar_verified ? 'Verified' : 'Pending'"></span></td>
                     <td class="mono" x-text="fmtDate(u.last_sign_in_at || u.created_at)"></td>
                     <td>
                       <div style="display:flex;gap:6px;flex-wrap:wrap">
-                        <button class="btn btn-secondary btn-sm" @click="toggleUserAdmin(u)" x-text="u.app_metadata?.role === 'admin' ? 'Revoke Admin' : 'Make Admin'"></button>
+                        <button x-show="canManageRoles" class="btn btn-primary btn-sm" @click="openAssignRoleModal(u)">Assign Role</button>
                         <button class="btn btn-secondary btn-sm" @click="modal = { type: 'resetPassword', data: { userId: u.id, email: u.email, password: '' } }">Reset Password</button>
-                        <button class="btn btn-secondary btn-sm" @click="openCreateKycLinkModal(u.user_metadata?.full_name || '', u.email || '')">Send KYC Link</button>
-                        <button class="btn btn-danger btn-sm" @click="deleteUser(u)">Delete</button>
+                        <button x-show="canAccess('kyc')" class="btn btn-secondary btn-sm" @click="openCreateKycLinkModal(u.user_metadata?.full_name || '', u.email || '')">Send KYC Link</button>
+                        <button x-show="canManageRoles" class="btn btn-danger btn-sm" @click="deleteUser(u)">Delete</button>
                       </div>
                     </td>
                   </tr>
@@ -1260,6 +1298,69 @@ export function renderAdminConsole(): string {
             </div>
           </div>
         </section>
+
+        <!-- 14 SUPPORT TICKETS & RAISETICKET EMBED -->
+        <section x-show="tab === 'support'">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px">
+            <div class="sub-tabs" style="margin:0">
+              <button class="btn" :class="supportView === 'queue' ? 'btn-primary' : 'btn-secondary'" @click="supportView='queue'">Zuup Support Queue (<span x-text="supportTickets.length"></span>)</button>
+              <button class="btn" :class="supportView === 'raiseaticket' ? 'btn-primary' : 'btn-secondary'" @click="supportView='raiseaticket'">RaiseATicket Portal</button>
+              <button class="btn" :class="supportView === 'split' ? 'btn-primary' : 'btn-secondary'" @click="supportView='split'">Split View</button>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <a href="https://zuup.raiseaticket.com/#/dashboard" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">Open RaiseATicket ↗</a>
+              <button class="btn btn-primary" @click="openCreateTicketModal()">New Support Ticket</button>
+            </div>
+          </div>
+
+          <div x-show="supportView === 'queue' || supportView === 'split'" style="margin-bottom:20px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <template x-for="sf in ['all','open','in_progress','waiting_user','resolved','closed']" :key="'tf-'+sf">
+                  <button class="pill-filter" :class="{ active: ticketFilter === sf }" @click="ticketFilter = sf" x-text="sf === 'all' ? 'All Tickets' : sf.replace('_',' ')"></button>
+                </template>
+              </div>
+              <input class="inp" type="search" x-model="ticketQuery" placeholder="Search ticket #, subject, email..." style="width:280px" />
+            </div>
+            <div class="tbl-wrap">
+              <table>
+                <thead><tr><th>Ticket</th><th>Requester</th><th>Priority</th><th>Status</th><th>Assigned</th><th>Updated</th><th>Action</th></tr></thead>
+                <tbody>
+                  <template x-if="filteredTickets().length === 0"><tr><td colspan="7" style="color:var(--muted);text-align:center;padding:24px">No tickets in queue yet. Members can raise tickets directly from auth.zuup.dev/account.</td></tr></template>
+                  <template x-for="t in filteredTickets()" :key="t.id">
+                    <tr>
+                      <td>
+                        <div style="font-weight:600" x-text="t.subject"></div>
+                        <div class="mono" style="font-size:11px;color:var(--muted)" x-text="(t.ticket_number || t.id) + ' · ' + (t.category || 'general')"></div>
+                      </td>
+                      <td class="mono" style="font-size:12px" x-text="t.user_email || t.user_name || '—'"></td>
+                      <td><span class="badge" :class="t.priority === 'urgent' ? 'badge-err' : (t.priority === 'high' ? 'badge-warn' : 'badge-info')" x-text="t.priority"></span></td>
+                      <td><span class="badge" :class="t.status === 'resolved' || t.status === 'closed' ? 'badge-ok' : (t.status === 'open' ? '' : 'badge-warn')" x-text="(t.status || 'open').replace('_',' ')"></span></td>
+                      <td class="mono" style="font-size:12px" x-text="t.assigned_to || t.assigned_role || 'support'"></td>
+                      <td class="mono" style="font-size:12px" x-text="fmtDate(t.updated_at)"></td>
+                      <td><button class="btn btn-secondary btn-sm" @click="openTicketModal(t)">Triage &amp; Reply</button></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div x-show="supportView === 'raiseaticket' || supportView === 'split'" class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+              <div>
+                <h3 style="margin:0 0 4px;font-size:15px">Embedded RaiseATicket Workspace</h3>
+                <p style="margin:0;color:var(--muted);font-size:12px">RaiseATicket sets <code class="mono">X-Frame-Options: SAMEORIGIN</code> on its auth portal. If the frame below appears blank in your browser, use <strong>Launch RaiseATicket ↗</strong> in a companion tab.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn btn-sm" :class="raiseUrl.includes('dashboard') ? 'btn-primary' : 'btn-secondary'" @click="raiseUrl='https://zuup.raiseaticket.com/#/dashboard'">Dashboard View</button>
+                <button class="btn btn-sm" :class="raiseUrl.includes('login') ? 'btn-primary' : 'btn-secondary'" @click="raiseUrl='https://zuup.raiseaticket.com/support/#/login'">Agent Login View</button>
+                <a :href="raiseUrl" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Launch ↗</a>
+              </div>
+            </div>
+            <iframe :src="raiseUrl" class="support-frame" title="Zuup RaiseATicket Support Desk"></iframe>
+          </div>
+        </section>
       </div>
     </div>
   </div>
@@ -1390,14 +1491,102 @@ export function renderAdminConsole(): string {
 
       <template x-if="modal?.type === 'createUser'">
         <form @submit.prevent="submitCreateUser()">
-          <h3 style="margin:0 0 16px">Create User</h3>
+          <h3 style="margin:0 0 16px">Create User or Staff Account</h3>
           <div class="field"><label>Full Name</label><input x-model="modal.data.full_name" required /></div>
           <div class="field"><label>Email</label><input type="email" x-model="modal.data.email" required /></div>
           <div class="field"><label>Initial Password</label><input type="password" x-model="modal.data.password" minlength="6" required /></div>
-          <div class="field"><label>Role</label><select x-model="modal.data.role"><option value="user">Member</option><option value="admin">Admin</option></select></div>
+          <div class="field">
+            <label>Assigned Role</label>
+            <select x-model="modal.data.role">
+              <template x-for="rc in roleCatalogList()" :key="'cu-'+rc.id">
+                <option :value="rc.id" x-text="rc.label + ' — ' + rc.description"></option>
+              </template>
+            </select>
+          </div>
+          <div class="field"><label>Custom Staff Title (optional)</label><input x-model="modal.data.staff_title" placeholder="e.g. Support Lead / Platform Engineer" /></div>
           <div style="display:flex;gap:10px;justify-content:flex-end">
             <button type="button" class="btn btn-secondary" @click="modal=null">Cancel</button>
             <button type="submit" class="btn btn-primary">Create</button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal?.type === 'assignRole'">
+        <form @submit.prevent="submitAssignRole()">
+          <h3 style="margin:0 0 6px">Assign Role &amp; Section Permissions</h3>
+          <p class="mono" style="margin:0 0 14px;font-size:12px;color:var(--accent)" x-text="modal.data.email"></p>
+          <div class="field">
+            <label>Primary Role</label>
+            <select x-model="modal.data.role" @change="applyRolePresetToModal()">
+              <template x-for="rc in roleCatalogList()" :key="'ar-'+rc.id">
+                <option :value="rc.id" x-text="rc.label"></option>
+              </template>
+            </select>
+          </div>
+          <div class="field"><label>Staff Title (optional display label)</label><input x-model="modal.data.staff_title" placeholder="e.g. Support Assistant, Developer, Admin" /></div>
+          <div class="field" x-show="modal.data.role !== 'member'">
+            <label>Control Plane Sections Allowed (override role default)</label>
+            <div class="perm-grid">
+              <template x-for="sec in allSectionsList" :key="'pm-'+sec.id">
+                <label class="perm-chip">
+                  <input type="checkbox" :value="sec.id" x-model="modal.data.permissions" style="width:auto" />
+                  <span x-text="sec.label"></span>
+                </label>
+              </template>
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">
+            <button type="button" class="btn btn-secondary" @click="modal=null">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Role</button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal?.type === 'createTicket'">
+        <form @submit.prevent="submitCreateTicket()">
+          <h3 style="margin:0 0 16px">Create Support Ticket</h3>
+          <div class="field"><label>Subject *</label><input x-model="modal.data.subject" required placeholder="Billing link or KYC check issue" /></div>
+          <div class="field"><label>Member Email</label><input type="email" x-model="modal.data.user_email" placeholder="member@zuup.dev" /></div>
+          <div class="grid-2" style="margin-bottom:0">
+            <div class="field"><label>Priority</label><select x-model="modal.data.priority"><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></div>
+            <div class="field"><label>Category</label><select x-model="modal.data.category"><option value="general">General</option><option value="auth">Auth / Passkey</option><option value="kyc">Aadhaar KYC</option><option value="payments">Payments / Bills</option><option value="validate">Validate</option><option value="code">Zuup Code</option></select></div>
+          </div>
+          <div class="field"><label>Details *</label><textarea rows="4" x-model="modal.data.body" required placeholder="Describe the issue..."></textarea></div>
+          <div style="display:flex;gap:10px;justify-content:flex-end">
+            <button type="button" class="btn btn-secondary" @click="modal=null">Cancel</button>
+            <button type="submit" class="btn btn-primary">Create Ticket</button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal?.type === 'manageTicket'">
+        <form @submit.prevent="submitTicketUpdate()">
+          <h3 style="margin:0 0 6px" x-text="modal.data.ticket.subject"></h3>
+          <p class="mono" style="margin:0 0 14px;font-size:11px;color:var(--muted)" x-text="(modal.data.ticket.ticket_number || modal.data.ticket.id) + ' · ' + (modal.data.ticket.user_email || '')"></p>
+          <div style="display:grid;gap:8px;max-height:220px;overflow-y:auto;margin-bottom:14px" x-show="(modal.data.ticket.messages || []).length > 0">
+            <template x-for="r in (modal.data.ticket.messages || [])" :key="r.id">
+              <div style="padding:10px;border-radius:8px;border:1px solid var(--border);background:#0c0c12">
+                <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted)" class="mono">
+                  <span x-text="(r.author_name || r.author_email) + ' (' + r.author_role + ')' + (r.internal ? ' [INTERNAL]' : '')"></span>
+                  <span x-text="fmtDate(r.created_at)"></span>
+                </div>
+                <div style="font-size:13px;margin-top:4px;white-space:pre-wrap" x-text="r.body"></div>
+              </div>
+            </template>
+          </div>
+          <div class="grid-2" style="margin-bottom:0">
+            <div class="field"><label>Status</label><select x-model="modal.data.status"><option value="open">Open</option><option value="in_progress">In Progress</option><option value="waiting_user">Waiting on User</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></div>
+            <div class="field"><label>Priority</label><select x-model="modal.data.priority"><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></div>
+          </div>
+          <div class="grid-2" style="margin-bottom:0">
+            <div class="field"><label>Assign Role</label><select x-model="modal.data.assigned_role"><option value="support">Support</option><option value="assistant">Assistant</option><option value="developer">Developer</option><option value="admin">Admin</option></select></div>
+            <div class="field"><label>Assignee Email</label><input x-model="modal.data.assigned_to" placeholder="staff@zuup.dev" /></div>
+          </div>
+          <div class="field"><label>Reply / Update Note</label><textarea rows="3" x-model="modal.data.reply_body" placeholder="Write response to member or internal note..."></textarea></div>
+          <div class="field"><label><input type="checkbox" x-model="modal.data.internal" style="width:auto;margin-right:8px" />Internal staff note (hidden from member)</label></div>
+          <div style="display:flex;gap:10px;justify-content:flex-end">
+            <button type="button" class="btn btn-secondary" @click="modal=null">Close</button>
+            <button type="submit" class="btn btn-primary">Save Ticket Update</button>
           </div>
         </form>
       </template>
@@ -1443,6 +1632,34 @@ function controlPlane() {
     cmdQuery: '',
     drawer: null,
     adminEmail: 'jagrit@zuup.dev',
+    staffRole: 'owner',
+    staffTitle: '',
+    allowedSections: ['overview','telemetry','reports','status','tables','sql','users','kyc','oauth','payments','support','logs','toolbox','infra'],
+    canManageRoles: true,
+    roleCatalog: [],
+    allSectionsList: [
+      { id: 'overview', label: 'Overview' },
+      { id: 'telemetry', label: 'Cloudflare Logs' },
+      { id: 'reports', label: 'Supabase Reports' },
+      { id: 'status', label: 'Status & Uptime' },
+      { id: 'tables', label: 'Database Explorer' },
+      { id: 'sql', label: 'SQL Studio' },
+      { id: 'users', label: 'Users & RBAC' },
+      { id: 'kyc', label: 'MeriPehchaan KYC' },
+      { id: 'oauth', label: 'OAuth & OIDC' },
+      { id: 'payments', label: 'Bills & Payments' },
+      { id: 'support', label: 'Support & Tickets' },
+      { id: 'logs', label: 'Auth Audit Logs' },
+      { id: 'toolbox', label: 'Toolbox Manager' },
+      { id: 'infra', label: 'Edge Bindings' }
+    ],
+    razorpayError: '',
+    userRoleFilter: 'all',
+    supportView: 'queue',
+    raiseUrl: 'https://zuup.raiseaticket.com/#/dashboard',
+    supportTickets: [],
+    ticketFilter: 'all',
+    ticketQuery: '',
     toast: { message: '', ok: true },
     generatedUrlBox: null,
     metrics: {},
@@ -1501,22 +1718,50 @@ function controlPlane() {
       sql: 'PostgreSQL SQL Studio',
       logs: 'Security & Auth Audit Logs',
       infra: 'Cloudflare Edge Bindings & Resources',
-      toolbox: 'Zuup Toolbox Manager'
+      toolbox: 'Zuup Toolbox Manager',
+      support: 'Support Tickets & RaiseATicket'
     },
     cmds: [
-      { label: 'Overview', hint: '01 · Control Hub', fn: s => s.setTab('overview') },
-      { label: 'Cloudflare Telemetry & Logs', hint: 'Workers / HTTP / R2 / Issues', fn: s => s.setTab('telemetry') },
-      { label: 'Supabase Reports & Postgres', hint: 'Requests / MAU / CPU / Sizes', fn: s => s.setTab('reports') },
-      { label: 'Status & Uptime (status.zuup.dev)', hint: 'Live Monitors & Embed', fn: s => s.setTab('status') },
-      { label: 'Database Explorer', hint: 'Browse public/auth/private tables', fn: s => s.setTab('tables') },
-      { label: 'SQL Studio', hint: 'Execute Postgres SQL', fn: s => s.setTab('sql') },
-      { label: 'Users & RBAC', hint: 'Manage users & passkeys', fn: s => s.setTab('users') },
-      { label: 'Bills & Payment Links', hint: 'Razorpay invoicing', fn: s => s.setTab('payments') },
-      { label: 'MeriPehchaan KYC', hint: 'One-time DigiLocker links', fn: s => s.setTab('kyc') },
-      { label: 'Create Razorpay Bill / Invoice', hint: 'Action', fn: s => s.openCreateBillModal() },
-      { label: 'Generate Payment Link', hint: 'Action', fn: s => s.openCreatePayLinkModal() },
-      { label: 'Send One-Time KYC Link', hint: 'Action', fn: s => s.openCreateKycLinkModal() }
+      { label: 'Overview', sec: 'overview', hint: '01 · Control Hub', fn: s => s.setTab('overview') },
+      { label: 'Cloudflare Telemetry & Logs', sec: 'telemetry', hint: 'Workers / HTTP / R2 / Issues', fn: s => s.setTab('telemetry') },
+      { label: 'Supabase Reports & Postgres', sec: 'reports', hint: 'Requests / MAU / CPU / Sizes', fn: s => s.setTab('reports') },
+      { label: 'Status & Uptime (status.zuup.dev)', sec: 'status', hint: 'Live Monitors & Embed', fn: s => s.setTab('status') },
+      { label: 'Database Explorer', sec: 'tables', hint: 'Browse public/auth/private tables', fn: s => s.setTab('tables') },
+      { label: 'SQL Studio', sec: 'sql', hint: 'Execute Postgres SQL', fn: s => s.setTab('sql') },
+      { label: 'Users & RBAC', sec: 'users', hint: 'Manage roles, staff & passkeys', fn: s => s.setTab('users') },
+      { label: 'Bills & Payment Links', sec: 'payments', hint: 'Razorpay invoicing', fn: s => s.setTab('payments') },
+      { label: 'Support Queue & RaiseATicket', sec: 'support', hint: 'Member tickets & helpdesk', fn: s => s.setTab('support') },
+      { label: 'MeriPehchaan KYC', sec: 'kyc', hint: 'One-time DigiLocker links', fn: s => s.setTab('kyc') },
+      { label: 'Create Razorpay Bill / Invoice', sec: 'payments', hint: 'Action', fn: s => s.openCreateBillModal() },
+      { label: 'Generate Payment Link', sec: 'payments', hint: 'Action', fn: s => s.openCreatePayLinkModal() },
+      { label: 'New Support Ticket', sec: 'support', hint: 'Action', fn: s => s.openCreateTicketModal() },
+      { label: 'Send One-Time KYC Link', sec: 'kyc', hint: 'Action', fn: s => s.openCreateKycLinkModal() }
     ],
+    canAccess(sec) {
+      return !sec || this.allowedSections.includes(sec);
+    },
+    roleLabel(r) {
+      const id = String(r || 'member').toLowerCase();
+      const hit = (this.roleCatalog || []).find(x => x.id === id);
+      if (hit) return hit.label;
+      return id.charAt(0).toUpperCase() + id.slice(1);
+    },
+    roleCatalogList() {
+      if (this.roleCatalog && this.roleCatalog.length) return this.roleCatalog;
+      return [
+        { id: 'owner', label: 'Owner', description: 'Full platform root access', sections: this.allSectionsList.map(x => x.id) },
+        { id: 'superadmin', label: 'Super Admin', description: 'Unrestricted infrastructure & user management', sections: this.allSectionsList.map(x => x.id) },
+        { id: 'admin', label: 'Admin', description: 'Operations, billing, KYC, users', sections: this.allSectionsList.map(x => x.id) },
+        { id: 'developer', label: 'Developer', description: 'Telemetry, SQL, DB, OAuth, edge bindings', sections: ['overview','telemetry','reports','status','tables','sql','oauth','logs','infra','support'] },
+        { id: 'support', label: 'Support', description: 'Support queue, KYC links, audit logs, users', sections: ['overview','support','users','kyc','payments','status','logs'] },
+        { id: 'assistant', label: 'Assistant', description: 'Overview, status, billing links, support, toolbox', sections: ['overview','support','toolbox','kyc','payments','users','status'] },
+        { id: 'moderator', label: 'Moderator', description: 'Overview, support queue, toolbox, status', sections: ['overview','support','users','toolbox','logs','status'] },
+        { id: 'member', label: 'Member', description: 'Standard non-staff account', sections: [] }
+      ];
+    },
+    openTicketsCount() {
+      return (this.supportTickets || []).filter(t => t.status === 'open' || t.status === 'in_progress').length;
+    },
     toggleCmd() {
       this.cmdOpen = !this.cmdOpen;
       this.cmdQuery = '';
@@ -1524,8 +1769,9 @@ function controlPlane() {
     },
     filteredCmds() {
       const q = this.cmdQuery.trim().toLowerCase();
-      if (!q) return this.cmds;
-      return this.cmds.filter(c => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+      return this.cmds
+        .filter(c => this.canAccess(c.sec))
+        .filter(c => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
     },
     runCmd(c) {
       this.cmdOpen = false;
@@ -1632,10 +1878,17 @@ function controlPlane() {
       try {
         const s = await fetch('/api/admin/auth-status', { credentials: 'include' }).then(r => r.json());
         if (s.email) this.adminEmail = s.email;
+        if (s.role) this.staffRole = s.role;
+        if (s.staffTitle !== undefined) this.staffTitle = s.staffTitle || '';
+        if (Array.isArray(s.allowedSections) && s.allowedSections.length) this.allowedSections = s.allowedSections;
+        if (typeof s.canManageRoles === 'boolean') this.canManageRoles = s.canManageRoles;
+        if (Array.isArray(s.roleCatalog)) this.roleCatalog = s.roleCatalog;
+        if (!this.canAccess(this.tab) && this.allowedSections.length) this.tab = this.allowedSections[0];
       } catch {}
       await this.refreshActive();
     },
     setTab(t) {
+      if (!this.canAccess(t)) return this.notify('Your role (' + this.roleLabel(this.staffRole) + ') cannot access ' + t, false);
       this.tab = t;
       this.mobileMenu = false;
       this.refreshActive();
@@ -1712,21 +1965,24 @@ function controlPlane() {
       this.loading = true;
       try {
         if (this.tab === 'overview') {
-          const [m, l, oa, b, kl, tel, sb, st] = await Promise.all([
+          const safeGet = (sec, url, fb) => this.canAccess(sec) ? this.api(url).catch(() => fb) : Promise.resolve(fb);
+          const [m, l, oa, b, kl, tel, sb, st, tk] = await Promise.all([
             this.api('/api/admin/metrics'),
-            this.api('/api/admin/logs'),
-            this.api('/api/admin/oauth-apps'),
-            this.api('/api/admin/bills').catch(() => ({ bills: [] })),
-            this.api('/api/admin/kyc/links').catch(() => ({ links: [] })),
-            this.api('/api/admin/cloudflare/telemetry?timeframe=24h').catch(() => ({})),
-            this.api('/api/admin/supabase/reports').catch(() => ({})),
-            this.api('/api/admin/status').catch(() => ({}))
+            safeGet('logs', '/api/admin/logs', { logs: [] }),
+            safeGet('oauth', '/api/admin/oauth-apps', { apps: [] }),
+            safeGet('payments', '/api/admin/bills', { bills: [] }),
+            safeGet('kyc', '/api/admin/kyc/links', { links: [] }),
+            safeGet('telemetry', '/api/admin/cloudflare/telemetry?timeframe=24h', {}),
+            safeGet('reports', '/api/admin/supabase/reports', {}),
+            safeGet('status', '/api/admin/status', {}),
+            safeGet('support', '/api/admin/support/tickets', { tickets: [] })
           ]);
           this.metrics = m;
           this.logs = l.logs || [];
           this.oauthApps = oa.apps || [];
           this.bills = b.bills || [];
           this.kycLinks = kl.links || [];
+          this.supportTickets = tk.tickets || [];
           if (tel.configured) this.telemetry = tel;
           if (sb.reports) this.sbReports = sb;
           if (st.probes) this.statusData = st;
@@ -1751,6 +2007,7 @@ function controlPlane() {
           this.payments = p.payments || [];
           this.paymentLinks = pl.links || [];
           this.bills = b.bills || [];
+          this.razorpayError = p.razorpayError || pl.razorpayError || b.razorpayError || '';
         } else if (this.tab === 'kyc') {
           const [d, kl] = await Promise.all([
             this.api('/api/admin/kyc'),
@@ -1779,6 +2036,9 @@ function controlPlane() {
         } else if (this.tab === 'toolbox') {
           const tb = await this.api('/api/admin/toolbox');
           this.toolboxItems = tb.items || [];
+        } else if (this.tab === 'support') {
+          const sk = await this.api('/api/admin/support/tickets');
+          this.supportTickets = sk.tickets || [];
         }
       } catch (e) {
         this.notify(e.message, false);
@@ -1788,12 +2048,28 @@ function controlPlane() {
     },
     filteredUsers() {
       const q = this.userQuery.trim().toLowerCase();
-      if (!q) return this.users;
-      return this.users.filter(u =>
-        (u.email || '').toLowerCase().includes(q) ||
-        (u.id || '').toLowerCase().includes(q) ||
-        (u.user_metadata?.full_name || '').toLowerCase().includes(q)
-      );
+      return this.users.filter(u => {
+        const role = (u.app_metadata?.role || 'member').toLowerCase();
+        if (this.userRoleFilter === 'staff' && (role === 'member' || role === 'user')) return false;
+        if (this.userRoleFilter !== 'all' && this.userRoleFilter !== 'staff' && role !== this.userRoleFilter) return false;
+        if (!q) return true;
+        return (u.email || '').toLowerCase().includes(q) ||
+          (u.id || '').toLowerCase().includes(q) ||
+          role.includes(q) ||
+          (u.app_metadata?.staff_title || '').toLowerCase().includes(q) ||
+          (u.user_metadata?.full_name || '').toLowerCase().includes(q);
+      });
+    },
+    filteredTickets() {
+      const q = this.ticketQuery.trim().toLowerCase();
+      return (this.supportTickets || []).filter(t => {
+        if (this.ticketFilter !== 'all' && t.status !== this.ticketFilter) return false;
+        if (!q) return true;
+        return (t.ticket_number || '').toLowerCase().includes(q) ||
+          (t.id || '').toLowerCase().includes(q) ||
+          (t.subject || '').toLowerCase().includes(q) ||
+          (t.user_email || '').toLowerCase().includes(q);
+      });
     },
     filteredLogs() {
       const q = this.logQuery.trim().toLowerCase();
@@ -1885,6 +2161,14 @@ function controlPlane() {
         await this.refreshActive();
       } catch (e) { this.notify(e.message, false); }
     },
+    async cancelPaymentLink(id) {
+      if (!confirm('Cancel Razorpay payment link ' + id + '?')) return;
+      try {
+        await this.api('/api/admin/payment-links/' + encodeURIComponent(id) + '/cancel', { method: 'POST' });
+        this.notify('Payment link cancelled');
+        await this.refreshActive();
+      } catch (e) { this.notify(e.message, false); }
+    },
     async submitCreateKycLink() {
       try {
         const res = await this.api('/api/admin/kyc/create-link', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(this.modal.data) });
@@ -1958,11 +2242,98 @@ function controlPlane() {
         await this.refreshActive();
       } catch (e) { this.notify(e.message, false); }
     },
-    async toggleUserAdmin(user) {
-      const nextRole = user.app_metadata?.role === 'admin' ? null : 'admin';
+    openAssignRoleModal(user) {
+      const role = user.app_metadata?.role || 'member';
+      const catalogItem = this.roleCatalogList().find(r => r.id === role);
+      const fallbackSections = catalogItem?.sections || catalogItem?.defaultSections || [];
+      const existingPerms = Array.isArray(user.app_metadata?.permissions) && user.app_metadata.permissions.length
+        ? user.app_metadata.permissions
+        : fallbackSections;
+      this.modal = {
+        type: 'assignRole',
+        data: {
+          user_id: user.id,
+          email: user.email,
+          role,
+          staff_title: user.app_metadata?.staff_title || '',
+          permissions: [...existingPerms]
+        }
+      };
+    },
+    applyRolePresetToModal() {
+      const item = this.roleCatalogList().find(r => r.id === this.modal?.data?.role);
+      const sec = item?.sections || item?.defaultSections;
+      if (Array.isArray(sec)) {
+        this.modal.data.permissions = [...sec];
+      }
+    },
+    async submitAssignRole() {
       try {
-        await this.api('/api/admin/users/role', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user_id: user.id, role: nextRole }) });
-        this.notify('Updated role for ' + user.email);
+        const d = this.modal.data;
+        await this.api('/api/admin/users/role', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            user_id: d.user_id,
+            role: d.role,
+            staff_title: d.staff_title || undefined,
+            permissions: d.role === 'member' ? [] : d.permissions
+          })
+        });
+        this.modal = null;
+        this.notify('Updated RBAC role for ' + d.email);
+        await this.refreshActive();
+      } catch (e) { this.notify(e.message, false); }
+    },
+    openCreateTicketModal() {
+      this.modal = {
+        type: 'createTicket',
+        data: { subject: '', user_email: '', category: 'general', priority: 'normal', body: '' }
+      };
+    },
+    async submitCreateTicket() {
+      try {
+        const res = await this.api('/api/admin/support/tickets', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.modal.data)
+        });
+        this.modal = null;
+        this.notify('Support ticket ' + (res.ticket?.ticket_number || res.ticket?.id || '') + ' created');
+        await this.refreshActive();
+      } catch (e) { this.notify(e.message, false); }
+    },
+    openTicketModal(t) {
+      this.modal = {
+        type: 'manageTicket',
+        data: {
+          ticket: t,
+          status: t.status || 'open',
+          priority: t.priority || 'normal',
+          assigned_role: t.assigned_role || 'support',
+          assigned_to: t.assigned_to || '',
+          reply_body: '',
+          internal: false
+        }
+      };
+    },
+    async submitTicketUpdate() {
+      try {
+        const d = this.modal.data;
+        await this.api('/api/admin/support/tickets/' + encodeURIComponent(d.ticket.id), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status: d.status,
+            priority: d.priority,
+            assigned_role: d.assigned_role,
+            assigned_to: d.assigned_to || null,
+            reply_body: d.reply_body || undefined,
+            internal: Boolean(d.internal)
+          })
+        });
+        this.modal = null;
+        this.notify('Updated support ticket ' + d.ticket.id);
         await this.refreshActive();
       } catch (e) { this.notify(e.message, false); }
     },

@@ -4,9 +4,24 @@ import type { AppEnv, Env } from '../types';
 import {
   isAllowedRedirectUrl,
   recordAuthLog,
+  requireStaffSection,
+  resolveStaffContext,
   TABLE_IDENT_RE,
-  verifyAdminAccess,
 } from '../lib/security';
+import {
+  ALL_CONTROL_SECTIONS,
+  canManageRoles,
+  normalizeZuupRole,
+  ROLE_DEFINITIONS,
+  type ZuupRole,
+} from '../lib/rbac';
+import {
+  createSupportTicket,
+  listAllTickets,
+  updateSupportTicket,
+  type TicketPriority,
+  type TicketStatus,
+} from '../lib/tickets';
 import {
   getDefaultTablesMetadata,
   initSupabaseAdmin,
@@ -25,8 +40,8 @@ import { renderAdminConsole } from '../ui/adminConsole';
 export const adminRoutes = new Hono<AppEnv>();
 
 const consoleGate = async (c: import('hono').Context<AppEnv>) => {
-  const isAuthed = await verifyAdminAccess(c);
-  if (!isAuthed) {
+  const staff = await resolveStaffContext(c);
+  if (!staff) {
     const loginUrl = c.req.url.includes('localhost')
       ? `/login?redirect_to=${encodeURIComponent(c.req.url)}`
       : `https://auth.zuup.dev/login?redirect_to=${encodeURIComponent(c.req.url)}`;
@@ -40,41 +55,72 @@ adminRoutes.get('/dash', consoleGate);
 
 function razorpayAuthHeader(env: Env): string | null {
   if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) return null;
-  return 'Basic ' + btoa(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`);
+  return 'Basic ' + btoa(`${env.RAZORPAY_KEY_ID.trim()}:${env.RAZORPAY_KEY_SECRET.trim()}`);
+}
+
+async function fetchRazorpayResult<T>(
+  env: Env,
+  path: string,
+  init?: RequestInit,
+): Promise<{ ok: boolean; data: T | null; error?: string }> {
+  const auth = razorpayAuthHeader(env);
+  if (!auth) return { ok: false, data: null, error: 'Razorpay API credentials not configured in Worker' };
+  try {
+    const res = await fetch(`https://api.razorpay.com${path}`, {
+      ...init,
+      headers: {
+        Authorization: auth,
+        ...(init?.headers || {}),
+      },
+    });
+    const json = (await res.json().catch(() => ({}))) as T & { error?: { description?: string } };
+    if (!res.ok) {
+      return {
+        ok: false,
+        data: null,
+        error: json?.error?.description || `Razorpay error (${res.status})`,
+      };
+    }
+    return { ok: true, data: json as T };
+  } catch (e: unknown) {
+    return { ok: false, data: null, error: e instanceof Error ? e.message : 'Razorpay network failure' };
+  }
 }
 
 async function fetchRazorpayJson<T>(env: Env, path: string): Promise<T | null> {
-  const auth = razorpayAuthHeader(env);
-  if (!auth) return null;
-  try {
-    const res = await fetch(`https://api.razorpay.com${path}`, {
-      headers: { Authorization: auth },
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
+  const res = await fetchRazorpayResult<T>(env, path);
+  return res.ok ? res.data : null;
 }
 
 adminRoutes.get('/api/admin/auth-status', async (c) => {
-  const isAuthed = await verifyAdminAccess(c);
-  let email = '';
-  const token = getCookie(c, '__Secure-zuup_session') || c.req.header('Authorization')?.replace(/^Bearer\s+/i, '');
-  if (token && c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
-    try {
-      const supabaseAdmin = initSupabaseAdmin(c.env);
-      const { data } = await supabaseAdmin.auth.getUser(token);
-      if (data?.user?.email) email = data.user.email;
-    } catch {
-      // Ignore lookup error
-    }
+  const staff = await resolveStaffContext(c);
+  if (!staff) {
+    return c.json({
+      authenticated: false,
+      email: '',
+      name: '',
+      role: 'member',
+      staffTitle: 'Member',
+      allowedSections: [],
+      canManageRoles: false,
+      roleCatalog: Object.values(ROLE_DEFINITIONS),
+    });
   }
-  return c.json({ authenticated: isAuthed, email: email || 'jagrit@zuup.dev' });
+  return c.json({
+    authenticated: true,
+    email: staff.email || 'jagrit@zuup.dev',
+    name: staff.name,
+    role: staff.role,
+    staffTitle: staff.staffTitle,
+    allowedSections: staff.allowedSections,
+    canManageRoles: staff.canManageRoles,
+    roleCatalog: Object.values(ROLE_DEFINITIONS),
+  });
 });
 
 adminRoutes.get('/api/admin/metrics', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'overview');
+  if (!gate.ok) return gate.response;
   if (!c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) {
     return c.json({ error: 'Supabase configuration missing' }, 500);
   }
@@ -181,13 +227,15 @@ adminRoutes.get('/api/admin/metrics', async (c) => {
 });
 
 adminRoutes.get('/api/admin/oauth-apps', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'oauth');
+  if (!gate.ok) return gate.response;
   const apps = await listAllOAuthClients(c.env);
   return c.json({ apps });
 });
 
 adminRoutes.post('/api/admin/oauth-apps', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'oauth');
+  if (!gate.ok) return gate.response;
   if (!c.env.ZUUP_OAUTH) return c.json({ error: 'ZUUP_OAUTH KV missing' }, 500);
 
   const body = (await c.req.json()) as {
@@ -220,7 +268,8 @@ adminRoutes.post('/api/admin/oauth-apps', async (c) => {
 });
 
 adminRoutes.post('/api/admin/oauth-apps/rotate', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'oauth');
+  if (!gate.ok) return gate.response;
   if (!c.env.ZUUP_OAUTH) return c.json({ error: 'ZUUP_OAUTH KV missing' }, 500);
 
   const { client_id } = (await c.req.json()) as { client_id?: string };
@@ -240,7 +289,8 @@ adminRoutes.post('/api/admin/oauth-apps/rotate', async (c) => {
 });
 
 adminRoutes.delete('/api/admin/oauth-apps/:id', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'oauth');
+  if (!gate.ok) return gate.response;
   if (!c.env.ZUUP_OAUTH) return c.json({ error: 'ZUUP_OAUTH KV missing' }, 500);
   const clientId = c.req.param('id');
   await c.env.ZUUP_OAUTH.delete(`apikey_${clientId}`);
@@ -253,7 +303,8 @@ adminRoutes.delete('/api/admin/oauth-apps/:id', async (c) => {
 // ---------------------------------------------------------------------------
 
 adminRoutes.get('/api/admin/payments', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'payments');
+  if (!gate.ok) return gate.response;
   const supabaseAdmin = initSupabaseAdmin(c.env);
   const merged = new Map<string, Record<string, unknown>>();
 
@@ -267,7 +318,7 @@ adminRoutes.get('/api/admin/payments', async (c) => {
     // Continue to Razorpay merge
   }
 
-  const rzpPays = await fetchRazorpayJson<{
+  const rzpPaysRes = await fetchRazorpayResult<{
     items?: Array<{
       id: string;
       order_id?: string;
@@ -283,7 +334,7 @@ adminRoutes.get('/api/admin/payments', async (c) => {
     }>;
   }>(c.env, '/v1/payments?count=50');
 
-  for (const p of rzpPays?.items || []) {
+  for (const p of rzpPaysRes.data?.items || []) {
     if (!merged.has(p.id)) {
       merged.set(p.id, {
         id: p.id,
@@ -303,12 +354,13 @@ adminRoutes.get('/api/admin/payments', async (c) => {
   const payments = Array.from(merged.values()).sort(
     (a, b) => new Date(String(b.created_at || 0)).getTime() - new Date(String(a.created_at || 0)).getTime(),
   );
-  return c.json({ payments });
+  return c.json({ payments, razorpayError: rzpPaysRes.ok ? null : rzpPaysRes.error });
 });
 
 adminRoutes.get('/api/admin/bills', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const rzpInvoices = await fetchRazorpayJson<{
+  const gate = await requireStaffSection(c, 'payments');
+  if (!gate.ok) return gate.response;
+  const rzpInvoicesRes = await fetchRazorpayResult<{
     items?: Array<{
       id: string;
       invoice_number?: string;
@@ -325,7 +377,7 @@ adminRoutes.get('/api/admin/bills', async (c) => {
     }>;
   }>(c.env, '/v1/invoices?count=50');
 
-  const bills = (rzpInvoices?.items || []).map((inv) => ({
+  const bills = (rzpInvoicesRes.data?.items || []).map((inv) => ({
     id: inv.id,
     invoice_number: inv.invoice_number || inv.id,
     description: inv.description || 'Zuup Invoice',
@@ -342,11 +394,12 @@ adminRoutes.get('/api/admin/bills', async (c) => {
     expire_by: inv.expire_by ? new Date(inv.expire_by * 1000).toISOString() : null,
   }));
 
-  return c.json({ bills });
+  return c.json({ bills, razorpayError: rzpInvoicesRes.ok ? null : rzpInvoicesRes.error });
 });
 
 adminRoutes.post('/api/admin/bills/create', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'payments');
+  if (!gate.ok) return gate.response;
   const body = (await c.req.json()) as {
     title?: string;
     description?: string;
@@ -419,7 +472,8 @@ adminRoutes.post('/api/admin/bills/create', async (c) => {
 });
 
 adminRoutes.post('/api/admin/payments/create-link', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'payments');
+  if (!gate.ok) return gate.response;
   const body = (await c.req.json()) as Record<string, unknown>;
   const amount = Number(body.amount);
   if (!amount || Number.isNaN(amount) || amount <= 0) {
@@ -505,7 +559,8 @@ adminRoutes.post('/api/admin/payments/create-link', async (c) => {
 });
 
 adminRoutes.get('/api/admin/payment-links', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'payments');
+  if (!gate.ok) return gate.response;
   const supabaseAdmin = initSupabaseAdmin(c.env);
   const merged = new Map<string, Record<string, unknown>>();
 
@@ -519,7 +574,7 @@ adminRoutes.get('/api/admin/payment-links', async (c) => {
     // Fallback
   }
 
-  const rzpLinks = await fetchRazorpayJson<{
+  const rzpLinksRes = await fetchRazorpayResult<{
     payment_links?: Array<{
       id: string;
       amount: number;
@@ -532,7 +587,7 @@ adminRoutes.get('/api/admin/payment-links', async (c) => {
     }>;
   }>(c.env, '/v1/payment_links?count=50');
 
-  for (const pl of rzpLinks?.payment_links || []) {
+  for (const pl of rzpLinksRes.data?.payment_links || []) {
     merged.set(pl.id, {
       ...(merged.get(pl.id) || {}),
       id: pl.id,
@@ -551,7 +606,24 @@ adminRoutes.get('/api/admin/payment-links', async (c) => {
   const links = Array.from(merged.values()).sort(
     (a, b) => new Date(String(b.created_at || 0)).getTime() - new Date(String(a.created_at || 0)).getTime(),
   );
-  return c.json({ links });
+  return c.json({ links, razorpayError: rzpLinksRes.ok ? null : rzpLinksRes.error });
+});
+
+adminRoutes.post('/api/admin/payment-links/:id/cancel', async (c) => {
+  const gate = await requireStaffSection(c, 'payments');
+  if (!gate.ok) return gate.response;
+  const id = c.req.param('id');
+  const res = await fetchRazorpayResult<Record<string, unknown>>(c.env, `/v1/payment_links/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+  });
+  if (!res.ok) return c.json({ error: res.error || 'Cancel failed' }, 502);
+  try {
+    const supabaseAdmin = initSupabaseAdmin(c.env);
+    await supabaseAdmin.from('payment_links').update({ status: 'cancelled' }).eq('id', id);
+  } catch {
+    // Optional table guard
+  }
+  return c.json({ success: true, link: res.data });
 });
 
 // ---------------------------------------------------------------------------
@@ -559,7 +631,8 @@ adminRoutes.get('/api/admin/payment-links', async (c) => {
 // ---------------------------------------------------------------------------
 
 adminRoutes.get('/api/admin/kyc/links', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'kyc');
+  if (!gate.ok) return gate.response;
   const supabaseAdmin = initSupabaseAdmin(c.env);
   try {
     const { data, error } = await supabaseAdmin
@@ -575,7 +648,8 @@ adminRoutes.get('/api/admin/kyc/links', async (c) => {
 });
 
 adminRoutes.post('/api/admin/kyc/create-link', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'kyc');
+  if (!gate.ok) return gate.response;
   const body = (await c.req.json()) as {
     recipient_name?: string;
     recipient_email?: string;
@@ -640,7 +714,8 @@ adminRoutes.post('/api/admin/kyc/create-link', async (c) => {
 });
 
 adminRoutes.delete('/api/admin/kyc/links/:id', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'kyc');
+  if (!gate.ok) return gate.response;
   const id = c.req.param('id');
   const supabaseAdmin = initSupabaseAdmin(c.env);
   const { data: existing } = await supabaseAdmin
@@ -663,7 +738,8 @@ adminRoutes.delete('/api/admin/kyc/links/:id', async (c) => {
 // ---------------------------------------------------------------------------
 
 adminRoutes.get('/api/admin/users', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'users');
+  if (!gate.ok) return gate.response;
   if (!c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) return c.json({ error: 'DB missing' }, 500);
   try {
     const supabaseAdmin = initSupabaseAdmin(c.env);
@@ -682,23 +758,39 @@ adminRoutes.get('/api/admin/users', async (c) => {
     }
 
     const sorted = (data?.users || [])
-      .map((u) => ({
-        ...u,
-        passkey_count: passkeyCounts.get(u.id) || 0,
-      }))
+      .map((u) => {
+        const isOwner = (u.email || '').trim().toLowerCase() === 'jagrit@zuup.dev';
+        const effectiveRole: ZuupRole = isOwner ? 'owner' : normalizeZuupRole(u.app_metadata?.role);
+        return {
+          ...u,
+          effective_role: effectiveRole,
+          staff_title: typeof u.app_metadata?.staff_title === 'string' ? u.app_metadata.staff_title : '',
+          custom_permissions: Array.isArray(u.app_metadata?.permissions) ? u.app_metadata.permissions : [],
+          passkey_count: passkeyCounts.get(u.id) || 0,
+        };
+      })
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-    return c.json({ users: sorted });
+    return c.json({ users: sorted, roleCatalog: Object.values(ROLE_DEFINITIONS) });
   } catch (e: unknown) {
     return c.json({ error: e instanceof Error ? e.message : 'Failed to list users' }, 500);
   }
 });
 
 adminRoutes.post('/api/admin/users/create', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const { email, password, name, full_name, phone, role } = (await c.req.json()) as Record<string, string | undefined>;
+  const gate = await requireStaffSection(c, 'users');
+  if (!gate.ok) return gate.response;
+  if (!gate.staff.canManageRoles) {
+    return c.json({ error: 'Only Owner or Admin can create user accounts directly' }, 403);
+  }
+  const { email, password, name, full_name, phone, role, staff_title } = (await c.req.json()) as Record<string, string | undefined>;
   const displayName = full_name || name;
   if (!email || !password) return c.json({ error: 'Email and password are required' }, 400);
+
+  const requestedRole = normalizeZuupRole(role);
+  if ((requestedRole === 'owner' || requestedRole === 'superadmin') && gate.staff.role !== 'owner') {
+    return c.json({ error: 'Only Owner can assign Owner or Super Admin roles' }, 403);
+  }
 
   try {
     const supabaseAdmin = initSupabaseAdmin(c.env);
@@ -707,11 +799,20 @@ adminRoutes.post('/api/admin/users/create', async (c) => {
       password,
       email_confirm: true,
       phone: phone || undefined,
-      app_metadata: role === 'admin' ? { role: 'admin' } : undefined,
+      app_metadata: {
+        role: requestedRole === 'member' ? null : requestedRole,
+        ...(staff_title ? { staff_title: staff_title.trim() } : {}),
+      },
       user_metadata: { name: displayName, full_name: displayName },
     });
     if (error) throw error;
-    await recordAuthLog(c, { action: 'admin_user_create', status: 'success', email, user_id: data.user?.id });
+    await recordAuthLog(c, {
+      action: 'admin_user_create',
+      status: 'success',
+      email,
+      user_id: data.user?.id,
+      details: { role: requestedRole, by: gate.staff.email },
+    });
     return c.json({ success: true, user: data.user });
   } catch (e: unknown) {
     return c.json({ error: e instanceof Error ? e.message : 'Failed to create user' }, 400);
@@ -719,17 +820,50 @@ adminRoutes.post('/api/admin/users/create', async (c) => {
 });
 
 adminRoutes.post('/api/admin/users/role', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
-  const { user_id, role } = (await c.req.json()) as { user_id?: string; role?: string | null };
+  const gate = await requireStaffSection(c, 'users');
+  if (!gate.ok) return gate.response;
+  if (!gate.staff.canManageRoles) {
+    return c.json({ error: 'Forbidden: only Owner, Super Admin, or Admin can assign roles' }, 403);
+  }
+  const { user_id, role, staff_title, permissions } = (await c.req.json()) as {
+    user_id?: string;
+    role?: string | null;
+    staff_title?: string | null;
+    permissions?: string[] | null;
+  };
   if (!user_id) return c.json({ error: 'user_id is required' }, 400);
+
+  const normalizedRole = normalizeZuupRole(role);
+  if ((normalizedRole === 'owner' || normalizedRole === 'superadmin') && gate.staff.role !== 'owner') {
+    return c.json({ error: 'Only Owner can grant Owner or Super Admin role' }, 403);
+  }
+
+  const sanitizedPerms = Array.isArray(permissions)
+    ? permissions.filter((p): p is string => (ALL_CONTROL_SECTIONS as readonly string[]).includes(p))
+    : [];
 
   try {
     const supabaseAdmin = initSupabaseAdmin(c.env);
+    const { data: existingUser } = await supabaseAdmin.auth.admin.getUserById(user_id);
+    const prevMeta = (existingUser?.user?.app_metadata || {}) as Record<string, unknown>;
+    const nextMeta = {
+      ...prevMeta,
+      role: normalizedRole === 'member' ? null : normalizedRole,
+      staff_title: staff_title && staff_title.trim() ? staff_title.trim() : null,
+      permissions: sanitizedPerms.length > 0 ? sanitizedPerms : null,
+    };
+
     const { data, error } = await supabaseAdmin.auth.admin.updateUserById(user_id, {
-      app_metadata: { role: role === 'admin' ? 'admin' : null },
+      app_metadata: nextMeta,
     });
     if (error) throw error;
-    await recordAuthLog(c, { action: 'admin_role_change', status: 'success', user_id, details: { role: role || 'member' } });
+    await recordAuthLog(c, {
+      action: 'admin_role_change',
+      status: 'success',
+      user_id,
+      email: existingUser?.user?.email || undefined,
+      details: { role: normalizedRole, staff_title: staff_title || null, permissions: sanitizedPerms, by: gate.staff.email },
+    });
     return c.json({ success: true, user: data.user });
   } catch (e: unknown) {
     return c.json({ error: e instanceof Error ? e.message : 'Role update failed' }, 400);
@@ -737,7 +871,8 @@ adminRoutes.post('/api/admin/users/role', async (c) => {
 });
 
 adminRoutes.post('/api/admin/users/update-password', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'users');
+  if (!gate.ok) return gate.response;
   const { userId, user_id, password, send_email, email } = (await c.req.json()) as {
     userId?: string;
     user_id?: string;
@@ -768,7 +903,11 @@ adminRoutes.post('/api/admin/users/update-password', async (c) => {
 });
 
 adminRoutes.delete('/api/admin/users/:id', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'users');
+  if (!gate.ok) return gate.response;
+  if (!canManageRoles(gate.staff.role)) {
+    return c.json({ error: 'Only Owner or Admin can delete users' }, 403);
+  }
   const userId = c.req.param('id');
   try {
     const supabaseAdmin = initSupabaseAdmin(c.env);
@@ -786,7 +925,8 @@ adminRoutes.delete('/api/admin/users/:id', async (c) => {
 // ---------------------------------------------------------------------------
 
 adminRoutes.get('/api/admin/tables', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'tables');
+  if (!gate.ok) return gate.response;
   if (!c.env.SUPABASE_URL || !c.env.SUPABASE_SERVICE_ROLE_KEY) return c.json({ error: 'Supabase missing' }, 500);
 
   const statsPromise = runExecSql<{
@@ -879,7 +1019,8 @@ adminRoutes.get('/api/admin/tables', async (c) => {
 });
 
 adminRoutes.get('/api/admin/tables/data', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'tables');
+  if (!gate.ok) return gate.response;
   const schema = c.req.query('schema') || 'public';
   const table = c.req.query('table') || '';
   const search = c.req.query('search') || '';
@@ -902,7 +1043,8 @@ adminRoutes.get('/api/admin/tables/data', async (c) => {
 });
 
 adminRoutes.post('/api/admin/tables/data', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'tables');
+  if (!gate.ok) return gate.response;
   const body = (await c.req.json()) as { schema?: string; table?: string; limit?: number; offset?: number; order?: string; search?: string; orderCol?: string; orderDir?: string };
   if ((body.schema && body.schema !== 'public') || body.search || body.orderCol) {
     const result = await querySchemaTableRows(c.env, {
@@ -921,7 +1063,8 @@ adminRoutes.post('/api/admin/tables/data', async (c) => {
 });
 
 adminRoutes.post('/api/admin/tables/insert', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'tables');
+  if (!gate.ok) return gate.response;
   const body = (await c.req.json()) as { table?: string; record?: unknown; row?: unknown };
   const table = body.table;
   const record = body.record || body.row;
@@ -945,7 +1088,8 @@ adminRoutes.post('/api/admin/tables/insert', async (c) => {
 });
 
 adminRoutes.post('/api/admin/tables/update', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'tables');
+  if (!gate.ok) return gate.response;
   const body = (await c.req.json()) as {
     table?: string;
     primaryKey?: string;
@@ -978,7 +1122,8 @@ adminRoutes.post('/api/admin/tables/update', async (c) => {
 });
 
 adminRoutes.post('/api/admin/tables/delete', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'tables');
+  if (!gate.ok) return gate.response;
   const body = (await c.req.json()) as {
     table?: string;
     primaryKey?: string;
@@ -1006,7 +1151,8 @@ adminRoutes.post('/api/admin/tables/delete', async (c) => {
 });
 
 adminRoutes.post('/api/admin/sql', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'sql');
+  if (!gate.ok) return gate.response;
   const { query } = (await c.req.json()) as { query?: string };
   if (!query || !query.trim()) return c.json({ error: 'SQL query string is required' }, 400);
 
@@ -1049,7 +1195,8 @@ adminRoutes.post('/api/admin/sql', async (c) => {
 });
 
 adminRoutes.get('/api/admin/logs', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'logs');
+  if (!gate.ok) return gate.response;
   const appFilter = c.req.query('app');
   const statusFilter = c.req.query('status');
   const limit = Math.min(Number(c.req.query('limit')) || 100, 200);
@@ -1080,7 +1227,8 @@ adminRoutes.get('/api/admin/logs', async (c) => {
 });
 
 adminRoutes.get('/api/admin/kyc', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'kyc');
+  if (!gate.ok) return gate.response;
   const supabaseAdmin = initSupabaseAdmin(c.env);
   try {
     const { data, error } = await supabaseAdmin.from('kyc_verifications').select('*').order('verified_at', { ascending: false }).limit(100);
@@ -1113,7 +1261,8 @@ adminRoutes.get('/api/admin/kyc', async (c) => {
 });
 
 adminRoutes.get('/api/admin/cloudflare/telemetry', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'telemetry');
+  if (!gate.ok) return gate.response;
   const data = await fetchCloudflareTelemetry(c.env, {
     dataset: c.req.query('dataset') || 'cloudflare-workers',
     timeframe: c.req.query('timeframe') || '1h',
@@ -1125,19 +1274,22 @@ adminRoutes.get('/api/admin/cloudflare/telemetry', async (c) => {
 });
 
 adminRoutes.get('/api/admin/supabase/reports', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'reports');
+  if (!gate.ok) return gate.response;
   const data = await fetchSupabaseReports(c.env);
   return c.json(data);
 });
 
 adminRoutes.get('/api/admin/status', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'status');
+  if (!gate.ok) return gate.response;
   const data = await fetchEcosystemStatus();
   return c.json(data);
 });
 
 adminRoutes.get('/api/admin/infra', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'infra');
+  if (!gate.ok) return gate.response;
 
   const bindings = [
     { name: 'SUPABASE_URL', configured: Boolean(c.env.SUPABASE_URL) },
@@ -1184,14 +1336,16 @@ interface ToolboxItem {
 }
 
 adminRoutes.get('/api/admin/toolbox', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'toolbox');
+  if (!gate.ok) return gate.response;
   const raw = c.env.ZUUP_OAUTH ? await c.env.ZUUP_OAUTH.get('toolbox_items') : null;
   const items: ToolboxItem[] = raw ? JSON.parse(raw) : [];
   return c.json({ items });
 });
 
 adminRoutes.post('/api/admin/toolbox', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'toolbox');
+  if (!gate.ok) return gate.response;
   if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV not configured' }, 500);
   const body = (await c.req.json()) as Partial<ToolboxItem>;
   const title = String(body.title || '').trim();
@@ -1220,7 +1374,8 @@ adminRoutes.post('/api/admin/toolbox', async (c) => {
 });
 
 adminRoutes.delete('/api/admin/toolbox/:id', async (c) => {
-  if (!await verifyAdminAccess(c)) return c.json({ error: 'Unauthorized' }, 401);
+  const gate = await requireStaffSection(c, 'toolbox');
+  if (!gate.ok) return gate.response;
   if (!c.env.ZUUP_OAUTH) return c.json({ error: 'KV not configured' }, 500);
   const id = c.req.param('id');
   const raw = await c.env.ZUUP_OAUTH.get('toolbox_items');
@@ -1228,4 +1383,75 @@ adminRoutes.delete('/api/admin/toolbox/:id', async (c) => {
   const filtered = items.filter((i) => i.id !== id);
   await c.env.ZUUP_OAUTH.put('toolbox_items', JSON.stringify(filtered));
   return c.json({ success: true, items: filtered });
+});
+
+// ---------------------------------------------------------------------------
+// Support Tickets Queue & Triage (pairs with zuup.raiseaticket.com)
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/api/admin/support/tickets', async (c) => {
+  const gate = await requireStaffSection(c, 'support');
+  if (!gate.ok) return gate.response;
+  const tickets = await listAllTickets(c.env);
+  return c.json({ tickets });
+});
+
+adminRoutes.post('/api/admin/support/tickets', async (c) => {
+  const gate = await requireStaffSection(c, 'support');
+  if (!gate.ok) return gate.response;
+  const body = (await c.req.json()) as {
+    user_email?: string;
+    user_name?: string;
+    subject?: string;
+    category?: string;
+    priority?: string;
+    body?: string;
+  };
+  if (!body.subject?.trim() || !body.body?.trim()) {
+    return c.json({ error: 'Subject and message body are required' }, 400);
+  }
+  const ticket = await createSupportTicket(c.env, {
+    user_id: gate.staff.userId,
+    user_email: body.user_email?.trim() || gate.staff.email,
+    user_name: body.user_name?.trim() || gate.staff.name,
+    subject: body.subject,
+    category: body.category,
+    priority: body.priority,
+    body: body.body,
+    author_role: gate.staff.role,
+  });
+  return c.json({ success: true, ticket }, 201);
+});
+
+adminRoutes.post('/api/admin/support/tickets/:id', async (c) => {
+  const gate = await requireStaffSection(c, 'support');
+  if (!gate.ok) return gate.response;
+  const id = c.req.param('id');
+  const body = (await c.req.json()) as {
+    status?: TicketStatus;
+    priority?: TicketPriority;
+    assigned_to?: string | null;
+    assigned_role?: string | null;
+    reply_body?: string;
+    internal?: boolean;
+  };
+  const updated = await updateSupportTicket(c.env, id, {
+    status: body.status,
+    priority: body.priority,
+    assigned_to: body.assigned_to,
+    assigned_role: body.assigned_role,
+    ...(body.reply_body && body.reply_body.trim()
+      ? {
+          reply: {
+            author_email: gate.staff.email,
+            author_name: gate.staff.name,
+            author_role: gate.staff.role,
+            body: body.reply_body,
+            internal: Boolean(body.internal),
+          },
+        }
+      : {}),
+  });
+  if (!updated) return c.json({ error: 'Ticket not found' }, 404);
+  return c.json({ success: true, ticket: updated });
 });

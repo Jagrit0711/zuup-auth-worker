@@ -173,6 +173,34 @@ BEGIN
     CREATE POLICY "Service role full access oauth_clients" ON public.oauth_clients FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
+-- 8b. Support Tickets Table (Member & Staff Triage)
+CREATE TABLE IF NOT EXISTS public.support_tickets (
+    id TEXT PRIMARY KEY,
+    ticket_number TEXT UNIQUE NOT NULL,
+    user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    user_email TEXT NOT NULL,
+    user_name TEXT,
+    subject TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'general',
+    priority TEXT NOT NULL DEFAULT 'normal',
+    status TEXT NOT NULL DEFAULT 'open',
+    assigned_to TEXT,
+    assigned_role TEXT,
+    messages JSONB DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_support_tickets_user ON public.support_tickets(user_email);
+CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON public.support_tickets(status);
+ALTER TABLE public.support_tickets ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    DROP POLICY IF EXISTS "Service role full access support_tickets" ON public.support_tickets;
+    CREATE POLICY "Service role full access support_tickets" ON public.support_tickets FOR ALL TO service_role USING (true) WITH CHECK (true);
+END $$;
+
 -- 9. Direct SQL Execution Helper RPC (Allows dash.auth.zuup.dev to execute SQL directly from the Console)
 CREATE OR REPLACE FUNCTION public.exec_sql(query text)
 RETURNS json

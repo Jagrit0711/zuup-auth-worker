@@ -3,7 +3,8 @@ import { cors } from 'hono/cors';
 import { getCookie } from 'hono/cookie';
 import { secureHeaders } from 'hono/secure-headers';
 import type { AppEnv } from './types';
-import { isAllowedOrigin, verifyAdminAccess } from './lib/security';
+import { isAllowedOrigin, resolveStaffContext } from './lib/security';
+import { decodeBase64Bytes, ZUUP_LOGO_BLACK_B64, ZUUP_LOGO_WHITE_B64 } from './lib/brandAssets';
 import { publicRoutes } from './routes/public';
 import { oidcRoutes } from './routes/oidc';
 import { authRoutes } from './routes/auth';
@@ -19,8 +20,8 @@ export const app = new Hono<AppEnv>();
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   if ((url.hostname === 'dash.auth.zuup.dev' || url.hostname === 'dash.zuup.dev') && (url.pathname === '/' || url.pathname === '')) {
-    const isAuthed = await verifyAdminAccess(c);
-    if (!isAuthed) {
+    const staff = await resolveStaffContext(c);
+    if (!staff) {
       const sessionCookie = getCookie(c, '__Secure-zuup_session');
       const queryToken = c.req.query('token');
       if (sessionCookie || queryToken) {
@@ -67,6 +68,8 @@ app.use(
       frameSrc: [
         "'self'",
         'https://status.zuup.dev',
+        'https://zuup.raiseaticket.com',
+        'https://*.raiseaticket.com',
         'https://challenges.cloudflare.com',
         'https://api.razorpay.com',
         'https://checkout.razorpay.com',
@@ -89,7 +92,16 @@ app.use(
   }),
 );
 
-app.get('/favicon.ico', (c) => c.body(null, 204));
+const servePng = (b64: string) => (c: import('hono').Context<AppEnv>) => {
+  c.header('Content-Type', 'image/png');
+  c.header('Cache-Control', 'public, max-age=86400');
+  return c.body(decodeBase64Bytes(b64).buffer as ArrayBuffer);
+};
+
+app.get('/zuupw.png', servePng(ZUUP_LOGO_WHITE_B64));
+app.get('/zuupb.png', servePng(ZUUP_LOGO_BLACK_B64));
+app.get('/favicon.png', servePng(ZUUP_LOGO_WHITE_B64));
+app.get('/favicon.ico', servePng(ZUUP_LOGO_WHITE_B64));
 
 app.route('/', publicRoutes);
 app.route('/', oidcRoutes);
