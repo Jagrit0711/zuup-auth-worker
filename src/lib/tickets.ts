@@ -32,7 +32,7 @@ export interface SupportTicket {
   updated_at: string;
 }
 
-const KV_TICKETS_KEY = 'support_tickets_list';
+export const KV_TICKETS_KEY = 'support_tickets_list';
 
 function generateTicketNumber(): string {
   const num = Math.floor(10000 + Math.random() * 90000);

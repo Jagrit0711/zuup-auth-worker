@@ -19,6 +19,7 @@ import {
   createSupportTicket,
   listAllTickets,
   updateSupportTicket,
+  KV_TICKETS_KEY,
   type TicketPriority,
   type TicketStatus,
 } from '../lib/tickets';
@@ -479,6 +480,21 @@ adminRoutes.post('/api/admin/payments/create-link', async (c) => {
   if (!amount || Number.isNaN(amount) || amount <= 0) {
     return c.json({ error: 'Valid positive amount is required' }, 400);
   }
+
+  // Idempotency: replay a previously created link for the same key so a
+  // double-submit (or retry) never charges the customer twice.
+  const idempotencyKey = String(body.idempotency_key || '').trim();
+  if (idempotencyKey && c.env.ZUUP_OAUTH) {
+    try {
+      const existing = await c.env.ZUUP_OAUTH.get(`payment_link_idempotent_${idempotencyKey}`);
+      if (existing) {
+        return c.json({ success: true, link: JSON.parse(existing), idempotent_replay: true });
+      }
+    } catch {
+      // Fall through and create a fresh link if KV is unavailable
+    }
+  }
+
   const authHeader = razorpayAuthHeader(c.env);
   if (!authHeader) {
     return c.json({ error: 'Razorpay API credentials not configured in Worker' }, 500);
@@ -549,6 +565,18 @@ adminRoutes.post('/api/admin/payments/create-link', async (c) => {
         await c.env.ZUUP_OAUTH.put('recent_payment_links', JSON.stringify(kvLinks.slice(0, 50)));
       } catch {
         // Ignore KV error
+      }
+    }
+
+    if (idempotencyKey && c.env.ZUUP_OAUTH) {
+      try {
+        await c.env.ZUUP_OAUTH.put(
+          `payment_link_idempotent_${idempotencyKey}`,
+          JSON.stringify({ ...dbRecord, title: description }),
+          { expirationTtl: 3600 * 24 * 7 },
+        );
+      } catch {
+        // Ignore KV write failure; link was still created in Razorpay + Supabase
       }
     }
 
@@ -1460,4 +1488,53 @@ adminRoutes.post('/api/admin/support/tickets/:id', async (c) => {
   });
   if (!updated) return c.json({ error: 'Ticket not found' }, 404);
   return c.json({ success: true, ticket: updated });
+});
+
+adminRoutes.get('/api/admin/support/migration-status', async (c) => {
+  const gate = await requireStaffSection(c, 'support');
+  if (!gate.ok) return gate.response;
+
+  let supabaseAccessible = false;
+  let supabaseError = null;
+  let supabaseCount = 0;
+  if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const admin = initSupabaseAdmin(c.env);
+      const { data, error, count } = await admin
+        .from('support_tickets')
+        .select('id', { count: 'exact', head: true });
+      if (!error) {
+        supabaseAccessible = true;
+        supabaseCount = count ?? 0;
+      } else {
+        supabaseError = error.message;
+      }
+    } catch (e: unknown) {
+      supabaseError = e instanceof Error ? e.message : 'Supabase query failed';
+    }
+  }
+
+  let kvCount = 0;
+  if (c.env.ZUUP_OAUTH) {
+    try {
+      const raw = await c.env.ZUUP_OAUTH.get(KV_TICKETS_KEY);
+      if (raw) kvCount = JSON.parse(raw).length;
+    } catch {
+      // KV read failure; treat as zero
+    }
+  }
+
+  return c.json({
+    supabase: {
+      accessible: supabaseAccessible,
+      count: supabaseCount,
+      error: supabaseError,
+    },
+    kv: { count: kvCount },
+    storage: supabaseAccessible ? 'supabase' : 'kv-fallback',
+    note:
+      supabaseAccessible
+        ? 'Support tickets are persisted in Postgres (support_tickets table migrated).'
+        : 'Support tickets are in Cloudflare KV fallback. Apply schema_dash_admin.sql in Supabase to migrate to Postgres.',
+  });
 });
