@@ -604,6 +604,7 @@ export function renderAccountPage(options: {
   const phone = String(meta.phone || '');
   const organization = String(meta.organization || '');
   const bio = String(meta.bio || '');
+  const photoUrl = String(meta.photo_url || meta.avatar_url || meta.picture || meta.avatar || '').trim();
   const roleLabel = user.roleLabel || 'Member';
   const staffTitle = user.staffTitle || roleLabel;
   const shortMemberId = `ZUP-${user.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
@@ -673,8 +674,9 @@ export function renderAccountPage(options: {
   <aside class="acc-side" aria-label="Account navigation">
     <div style="padding:10px 10px 14px;border-bottom:1px solid var(--border)">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
-        <div style="width:38px;height:38px;border-radius:10px;background:rgba(255,61,127,0.16);border:1px solid rgba(255,61,127,0.36);display:grid;place-items:center;font-weight:700;color:#ff8ab3">
-          ${escapeHtml(displayName.slice(0, 1).toUpperCase())}
+        ${photoUrl
+          ? `<img src="${escapeHtml(photoUrl)}" style="width:38px;height:38px;border-radius:10px;object-fit:cover;border:1px solid rgba(255,61,127,0.36);background:#0b0b0f" />`
+          : `<div style="width:38px;height:38px;border-radius:10px;background:rgba(255,61,127,0.16);border:1px solid rgba(255,61,127,0.36);display:grid;place-items:center;font-weight:700;color:#ff8ab3">${escapeHtml(displayName.slice(0, 1).toUpperCase())}</div>`}
         </div>
         <div style="min-width:0">
           <div style="font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayName)}</div>

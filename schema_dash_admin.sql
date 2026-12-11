@@ -5,6 +5,7 @@
 -- ==============================================================================
 
 -- 1. Payments Table (All completed/attempted Razorpay transactions)
+-- Independent payment record shared across the Zuup ecosystem (dash, event sites, validate, code, ...)
 CREATE TABLE IF NOT EXISTS public.payments (
     id TEXT PRIMARY KEY,
     payment_id TEXT,
@@ -13,17 +14,24 @@ CREATE TABLE IF NOT EXISTS public.payments (
     amount NUMERIC NOT NULL DEFAULT 0,
     currency TEXT NOT NULL DEFAULT 'INR',
     status TEXT NOT NULL DEFAULT 'created',
+    reason TEXT,
+    event TEXT,
+    event_id TEXT,
     customer_email TEXT,
     customer_name TEXT,
     customer_phone TEXT,
     client_name TEXT DEFAULT 'Zuup Ecosystem',
+    photo_url TEXT,
     metadata JSONB DEFAULT '{}'::jsonb,
-    created_at TIMESTAMPTZ DEFAULT now()
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_payments_status ON public.payments(status);
 CREATE INDEX IF NOT EXISTS idx_payments_created_at ON public.payments(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payments_customer_email ON public.payments(customer_email);
+CREATE INDEX IF NOT EXISTS idx_payments_event ON public.payments(event);
+CREATE INDEX IF NOT EXISTS idx_payments_reason ON public.payments(reason);
 
 -- 2. Payment Links Table (Generated on dash.auth.zuup.dev)
 CREATE TABLE IF NOT EXISTS public.payment_links (
@@ -199,6 +207,30 @@ DO $$
 BEGIN
     DROP POLICY IF EXISTS "Service role full access support_tickets" ON public.support_tickets;
     CREATE POLICY "Service role full access support_tickets" ON public.support_tickets FOR ALL TO service_role USING (true) WITH CHECK (true);
+END $$;
+
+-- 9b. User Photos / Avatar (unified across GitHub, Google, manual upload)
+-- code.zuup.dev, dash.zuup.dev, validate.zuup.dev and any new Zuup site read from here.
+CREATE TABLE IF NOT EXISTS public.user_photos (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+    email TEXT NOT NULL,
+    photo_url TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual', -- google | github | manual | upload
+    is_primary BOOLEAN DEFAULT true,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_photos_user_primary ON public.user_photos(user_id) WHERE is_primary;
+CREATE INDEX IF NOT EXISTS idx_user_photos_user_id ON public.user_photos(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_photos_email ON public.user_photos(email);
+ALTER TABLE public.user_photos ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    DROP POLICY IF EXISTS "Service role full access user_photos" ON public.user_photos;
+    CREATE POLICY "Service role full access user_photos" ON public.user_photos FOR ALL TO service_role USING (true) WITH CHECK (true);
 END $$;
 
 -- 9. Direct SQL Execution Helper RPC (Allows dash.auth.zuup.dev to execute SQL directly from the Console)

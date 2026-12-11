@@ -3,6 +3,7 @@ import type { AppEnv, Env } from '../types';
 import {
   constantTimeEqual,
   isAllowedRedirectUrl,
+  recordAuthLog,
   safeRedirectUrl,
   verifyRazorpaySignature,
 } from '../lib/security';
@@ -27,6 +28,9 @@ interface PaymentSession {
   customer_phone?: string;
   user_email?: string;
   client_name?: string;
+  reason?: string;
+  event?: string;
+  event_id?: string;
 }
 
 async function fulfillPaymentSession(
@@ -38,6 +42,11 @@ async function fulfillPaymentSession(
 ): Promise<void> {
   session.status = 'paid';
   session.razorpay_payment_id = paymentId;
+
+  const notes = session.notes || {};
+  const reason = session.reason || notes.reason || null;
+  const event = session.event || notes.event || null;
+  const eventId = session.event_id || notes.event_id || null;
 
   if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
     try {
@@ -51,12 +60,16 @@ async function fulfillPaymentSession(
           amount: session.amount ? session.amount / 100 : 0,
           currency: session.currency || 'INR',
           status: 'paid',
+          reason,
+          event,
+          event_id: eventId,
           customer_email: session.customer_email || session.user_email || null,
           customer_name: session.customer_name || null,
           customer_phone: session.customer_phone || null,
           client_name: session.client_name || session.site_name || 'Zuup',
           metadata: session,
           created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
         },
         { onConflict: 'id' },
       );
@@ -350,4 +363,165 @@ paymentsRoutes.get('/api/payments/session/:id', async (c) => {
   const sessionDataStr = await c.env.ZUUP_OAUTH.get(`paysession_${c.req.param('id')}`);
   if (!sessionDataStr) return c.json({ error: 'Session not found' }, 404);
   return c.json(JSON.parse(sessionDataStr));
+});
+
+// ---------------------------------------------------------------------------
+// Razorpay webhook — independent source of truth for the payments DB
+// ---------------------------------------------------------------------------
+
+async function verifyRazorpayWebhookSignature(body: string, secret: string, signature: string): Promise<boolean> {
+  if (!secret || !signature) return false;
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret.trim()),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body));
+    const expected = Array.from(new Uint8Array(sigBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return constantTimeEqual(expected, signature.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function extractPaymentFromRazorpayWebhook(raw: unknown): {
+  payment_id?: string;
+  order_id?: string;
+  status?: string;
+  amount?: number;
+  currency?: string;
+  reason?: string;
+  event?: string;
+  event_id?: string;
+  customer_email?: string;
+  customer_name?: string;
+  customer_phone?: string;
+  client_name?: string;
+  metadata?: Record<string, unknown>;
+} | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const eventName = String(r.event || '');
+  const payload = (r.payload || {}) as Record<string, unknown>;
+  const payment = (((payload.payment || {}) as Record<string, unknown>)?.entity
+    ? ((payload.payment as Record<string, unknown>).entity as Record<string, unknown>)
+    : {}) as Record<string, unknown>;
+  const order = (((payload.order || {}) as Record<string, unknown>)?.entity
+    ? ((payload.order as Record<string, unknown>).entity as Record<string, unknown>)
+    : {}) as Record<string, unknown>;
+  const notes = ((payment.notes || order.notes || {}) as Record<string, unknown>) || {};
+  const customer = (payment.customer || {}) as Record<string, unknown> | undefined;
+  const statusMap: Record<string, string> = {
+    payment_captured: 'paid',
+    payment_failed: 'failed',
+    order_paid: 'paid',
+  };
+  return {
+    payment_id: String(payment.id || ''),
+    order_id: String(payment.order_id || order.id || ''),
+    status: statusMap[eventName] || String(r.status || 'created'),
+    amount: Number(payment.amount || order.amount || 0),
+    currency: String(payment.currency || order.currency || 'INR'),
+    reason: String(notes.reason || '').trim() || undefined,
+    event: String(notes.event || '').trim() || undefined,
+    event_id: String(notes.event_id || '').trim() || undefined,
+    customer_email: customer?.email ? String(customer.email) : undefined,
+    customer_name: customer?.name ? String(customer.name) : undefined,
+    customer_phone: customer?.contact ? String(customer.contact) : undefined,
+    client_name: String(notes.client_name || 'Zuup') || undefined,
+    metadata: { razorpay_event: eventName, razorpay: r },
+  };
+}
+
+paymentsRoutes.post('/api/payments/webhook', async (c) => {
+  if (!c.env.RAZORPAY_KEY_SECRET) {
+    return c.json({ error: 'Razorpay webhook secret not configured' }, 500);
+  }
+  const signature = c.req.header('X-Razorpay-Signature') || '';
+  const rawBody = await c.req.text();
+  if (!(await verifyRazorpayWebhookSignature(rawBody, c.env.RAZORPAY_KEY_SECRET, signature))) {
+    return c.json({ error: 'Invalid Razorpay webhook signature' }, 401);
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return c.json({ error: 'Invalid webhook body' }, 400);
+  }
+
+  const payment = extractPaymentFromRazorpayWebhook(parsed) as any;
+  if (!payment || !payment.payment_id) {
+    return c.json({ error: 'Webhook payload did not contain a payment' }, 400);
+  }
+
+  // Persist to the independent payments DB
+  if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const supabaseAdmin = initSupabaseAdmin(c.env);
+      await supabaseAdmin.from('payments').upsert(
+        {
+          id: payment.payment_id,
+          payment_id: payment.payment_id,
+          order_id: payment.order_id || null,
+          session_id: null,
+          amount: Math.round(payment.amount || 0),
+          currency: payment.currency || 'INR',
+          status: payment.status || 'created',
+          reason: payment.reason || null,
+          event: payment.event || null,
+          event_id: payment.event_id || null,
+          customer_email: payment.customer_email || null,
+          customer_name: payment.customer_name || null,
+          customer_phone: payment.customer_phone || null,
+          client_name: payment.client_name || 'Zuup',
+          photo_url: null,
+          metadata: payment.metadata || {},
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' },
+      );
+    } catch {
+      // Non-fatal if schema isn't migrated yet
+    }
+  }
+
+  if (c.env.ZUUP_OAUTH) {
+    try {
+      const raw = await c.env.ZUUP_OAUTH.get('recent_payments');
+      const list = raw ? (JSON.parse(raw) as unknown[]) : [];
+      list.unshift({
+        id: payment.payment_id,
+        amount: payment.amount,
+        currency: payment.currency,
+        status: payment.status,
+        reason: payment.reason,
+        event: payment.event,
+        customer_email: payment.customer_email,
+        client_name: payment.client_name,
+        created_at: new Date().toISOString(),
+        source: 'razorpay_webhook',
+      });
+      await c.env.ZUUP_OAUTH.put('recent_payments', JSON.stringify(list.slice(0, 100)), {
+        expirationTtl: 3600 * 24 * 30,
+      });
+    } catch {
+      // Ignore transient KV error
+    }
+  }
+
+  await recordAuthLog(c, {
+    action: 'razorpay_webhook',
+    status: payment.status === 'paid' ? 'success' : 'failed',
+    email: payment.customer_email || null,
+    details: { payment_id: payment.payment_id, order_id: payment.order_id, event: String(parsed.event || '') },
+  });
+
+  return c.json({ success: true, received: payment.payment_id });
 });

@@ -25,6 +25,7 @@ import {
   parseRegistrationAttestation,
   verifyPasskeyAssertion,
 } from '../lib/webauthn';
+import { setPrimaryPhoto, resolveUserPhoto, getPublicPhoto } from '../lib/photo';
 import {
   renderAccountPage,
   renderAuthPage,
@@ -237,6 +238,16 @@ async function handleDirectGoogleCallback(c: Context<AppEnv>, callbackUri: strin
     }
 
     await setSSOCookie(c, data.session.access_token);
+    // Sync Google profile photo into the unified avatar store so code.zuup.dev,
+    // dash.zuup.dev, validate.zuup.dev and new sites all show one picture.
+    try {
+      const googlePicture = String((data.user?.user_metadata || {}).picture || '').trim();
+      if (googlePicture && data.user?.id && data.user?.email) {
+        await setPrimaryPhoto(c.env, data.user.id, data.user.email, googlePicture, 'google');
+      }
+    } catch {
+      // Non-fatal: photo sync must not block login
+    }
     await recordAuthLog(c, {
       action: 'google_oauth',
       status: 'success',
@@ -1357,6 +1368,51 @@ authRoutes.post('/api/account/profile', async (c) => {
   if (error) return c.json({ error: error.message }, 400);
   await recordAuthLog(c, { action: 'profile_update', status: 'success', email: authed.email, user_id: authed.id });
   return c.json({ success: true, user_metadata: updatedMeta });
+});
+
+// ---------------------------------------------------------------------------
+// Unified Photo / Avatar (one picture across GitHub, Google, manual upload)
+// ---------------------------------------------------------------------------
+
+authRoutes.get('/api/account/photo', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const photo = await resolveUserPhoto(c.env, authed.id, authed.email, authed.user as unknown as Record<string, unknown>);
+  return c.json({ photo_url: photo || null });
+});
+
+authRoutes.post('/api/account/photo', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  const body = (await c.req.json()) as { photo_url?: string; source?: 'google' | 'github' | 'manual' | 'upload' };
+  const photoUrl = String(body.photo_url || '').trim();
+  if (!photoUrl) return c.json({ error: 'photo_url is required' }, 400);
+  try {
+    new URL(photoUrl);
+  } catch {
+    return c.json({ error: 'photo_url must be a valid URL' }, 400);
+  }
+  await setPrimaryPhoto(c.env, authed.id, authed.email, photoUrl, body.source || 'manual');
+  // Mirror into Supabase user_metadata so the session token carries it too
+  try {
+    const admin = initSupabaseAdmin(c.env);
+    const { data: userRes } = await admin.auth.admin.getUserById(authed.id);
+    const existingMeta = (userRes?.user?.user_metadata || {}) as Record<string, unknown>;
+    await admin.auth.admin.updateUserById(authed.id, {
+      user_metadata: { ...existingMeta, photo_url: photoUrl, avatar_url: photoUrl },
+    });
+  } catch {
+    // Non-fatal: photo is already stored in user_photos
+  }
+  await recordAuthLog(c, { action: 'photo_update', status: 'success', email: authed.email, user_id: authed.id });
+  return c.json({ success: true, photo_url: photoUrl, source: body.source || 'manual' });
+});
+
+// Public photo lookup (no auth) — embed a user's avatar on code.zuup.dev, validate.zuup.dev, or any new Zuup site.
+authRoutes.get('/api/photo/:userId', async (c) => {
+  const photo = await getPublicPhoto(c.env, c.req.param('userId'));
+  if (!photo) return c.json({ photo_url: null }, 404);
+  return c.json({ photo_url: photo });
 });
 
 authRoutes.post('/api/account/sessions/revoke-others', async (c) => {

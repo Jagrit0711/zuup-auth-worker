@@ -655,6 +655,176 @@ adminRoutes.post('/api/admin/payment-links/:id/cancel', async (c) => {
 });
 
 // ---------------------------------------------------------------------------
+// Independent Payment DB — manual CRUD for the control panel & event sites
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/api/admin/payments/:id', async (c) => {
+  const gate = await requireStaffSection(c, 'payments');
+  if (!gate.ok) return gate.response;
+  const id = c.req.param('id');
+  const supabaseAdmin = initSupabaseAdmin(c.env);
+  const { data, error } = await supabaseAdmin.from('payments').select('*').eq('id', id).maybeSingle();
+  if (error) return c.json({ error: error.message }, 500);
+  if (!data) return c.json({ error: 'Payment not found' }, 404);
+  return c.json({ payment: data });
+});
+
+adminRoutes.post('/api/admin/payments', async (c) => {
+  const gate = await requireStaffSection(c, 'payments');
+  if (!gate.ok) return gate.response;
+  const body = (await c.req.json()) as {
+    amount?: number;
+    currency?: string;
+    reason?: string;
+    event?: string;
+    event_id?: string;
+    customer_email?: string;
+    customer_name?: string;
+    customer_phone?: string;
+    client_name?: string;
+    status?: string;
+    metadata?: Record<string, unknown>;
+  };
+  const amount = Number(body.amount);
+  if (!amount || Number.isNaN(amount) || amount <= 0) {
+    return c.json({ error: 'Valid positive amount is required' }, 400);
+  }
+  const id = `plink_${crypto.randomUUID().slice(0, 12)}`;
+  const record = {
+    id,
+    payment_id: id,
+    order_id: null,
+    session_id: null,
+    amount,
+    currency: body.currency || 'INR',
+    status: body.status || 'created',
+    reason: body.reason || null,
+    event: body.event || null,
+    event_id: body.event_id || null,
+    customer_email: body.customer_email || null,
+    customer_name: body.customer_name || null,
+    customer_phone: body.customer_phone || null,
+    client_name: body.client_name || 'Zuup',
+    photo_url: null,
+    metadata: body.metadata || {},
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+  if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const supabaseAdmin = initSupabaseAdmin(c.env);
+      await supabaseAdmin.from('payments').insert(record);
+    } catch (e: unknown) {
+      return c.json({ error: e instanceof Error ? e.message : 'Failed to record payment' }, 500);
+    }
+  }
+  if (c.env.ZUUP_OAUTH) {
+    try {
+      const raw = await c.env.ZUUP_OAUTH.get('recent_payments');
+      const list = raw ? (JSON.parse(raw) as unknown[]) : [];
+      list.unshift({ ...record, source: 'manual' });
+      await c.env.ZUUP_OAUTH.put('recent_payments', JSON.stringify(list.slice(0, 100)), {
+        expirationTtl: 3600 * 24 * 30,
+      });
+    } catch {
+      // Ignore transient KV error
+    }
+  }
+  return c.json({ success: true, payment: record }, 201);
+});
+
+adminRoutes.patch('/api/admin/payments/:id', async (c) => {
+  const gate = await requireStaffSection(c, 'payments');
+  if (!gate.ok) return gate.response;
+  const id = c.req.param('id');
+  const body = (await c.req.json()) as {
+    status?: string;
+    reason?: string;
+    event?: string;
+    event_id?: string;
+    customer_email?: string;
+    customer_name?: string;
+    metadata?: Record<string, unknown>;
+  };
+  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (body.status !== undefined) patch.status = body.status;
+  if (body.reason !== undefined) patch.reason = body.reason;
+  if (body.event !== undefined) patch.event = body.event;
+  if (body.event_id !== undefined) patch.event_id = body.event_id;
+  if (body.customer_email !== undefined) patch.customer_email = body.customer_email;
+  if (body.customer_name !== undefined) patch.customer_name = body.customer_name;
+  if (body.metadata !== undefined) patch.metadata = body.metadata;
+  if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const supabaseAdmin = initSupabaseAdmin(c.env);
+      const { data, error } = await supabaseAdmin.from('payments').update(patch).eq('id', id).select().maybeSingle();
+      if (error) return c.json({ error: error.message }, 500);
+      if (!data) return c.json({ error: 'Payment not found' }, 404);
+      return c.json({ success: true, payment: data });
+    } catch (e: unknown) {
+      return c.json({ error: e instanceof Error ? e.message : 'Failed to update payment' }, 500);
+    }
+  }
+  return c.json({ error: 'Supabase not configured' }, 500);
+});
+
+// ---------------------------------------------------------------------------
+// Developer docs / callback spec for Zuup Payments (new sites plug in here)
+// ---------------------------------------------------------------------------
+
+adminRoutes.get('/api/docs/payments', async (c) => {
+  const base = new URL(c.req.url).origin.replace(/^https:\/\/[^/]+\./, 'https://auth.');
+  return c.json({
+    name: 'Zuup Payments',
+    version: '1.0',
+    base_url: base,
+    description:
+      'Independent payment database shared across the Zuup ecosystem (dash, code, validate, event sites, ...). Any Zuup site can create, list, and reconcile payments through auth.zuup.dev.',
+    endpoints: {
+      'POST /api/admin/payments': 'Create a manual payment record (amount, reason, event, event_id, customer). Staff only.',
+      'GET /api/admin/payments': 'List recent payments (merged Supabase + Razorpay). Staff only.',
+      'GET /api/admin/payments/:id': 'Get a single payment record. Staff only.',
+      'PATCH /api/admin/payments/:id': 'Update status/reason/event of a payment. Staff only.',
+      'POST /api/payments/create-session': 'Create a Razorpay checkout session + pay page. Gateway secret required.',
+      'POST /api/payments/webhook': 'Razorpay webhook (X-Razorpay-Signature). Writes to the independent payments DB.',
+      'GET /api/payments/verify-redirect': 'Razorpay payment-link callback (GET).',
+      'POST /api/payments/verify-redirect': 'Razorpay session callback (POST).',
+    },
+    webhook: {
+      url: `${base}/api/payments/webhook`,
+      header: 'X-Razorpay-Signature',
+      secret: 'RAZORPAY_KEY_SECRET (Worker secret)',
+      events: ['payment.captured', 'payment.failed', 'order.paid'],
+      note: 'Configure this URL in the Razorpay dashboard → Webhooks. Add RAZORPAY_KEY_SECRET to auth worker secrets.',
+    },
+    callback: {
+      success: `${base}/api/payments/verify-redirect?razorpay_payment_link_id=<id>&razorpay_payment_id=<id>&razorpay_payment_link_status=paid`,
+      note: 'Razorpay payment_links callback_url. Status is synced back to the payments DB.',
+    },
+    payload_fields: {
+      amount: 'number (minor units, e.g. paise) or use /api/admin/payments with major units',
+      currency: 'INR | USD | ...',
+      reason: 'free-text reason shown on the control panel (e.g. "Conference pass")',
+      event: 'event identifier for grouping (e.g. "zuupcon-2027")',
+      event_id: 'external event id from your event website',
+      customer_email_name_phone: 'customer details',
+      client_name: 'display name for the payment line item',
+    },
+    integration_steps: [
+      '1. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in the auth Worker secrets.',
+      '2. Apply schema_dash_admin.sql in Supabase (payments + user_photos tables).',
+      '3. Register https://auth.zuup.dev/api/payments/webhook as a Razorpay webhook.',
+      '4. Call POST /api/admin/payments to seed manual records, or POST /api/payments/create-session for checkout.',
+      '5. Display payments on your event site via GET /api/admin/payments (staff) or embed photo/payment UI via GET /api/photo/:userId.',
+    ],
+    auth: {
+      staff_header: 'x-admin-secret or apikey (Worker ADMIN_SECRET / GATEWAY_SECRET)',
+      note: 'Admin endpoints require a staff session or a configured gateway secret.',
+    },
+  });
+});
+
+// ---------------------------------------------------------------------------
 // One-Time MeriPehchaan KYC Verification Links
 // ---------------------------------------------------------------------------
 
