@@ -658,6 +658,38 @@ adminRoutes.get('/api/admin/payment-links', async (c) => {
     // Fallback
   }
 
+  // Also surface Zuup-hosted session links stored in the payments table
+  try {
+    const { data: payRows } = await supabaseAdmin
+      .from('payments')
+      .select('*')
+      .not('session_id', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    for (const row of payRows || []) {
+      const r = row as Record<string, unknown>;
+      const meta = (r.metadata || {}) as Record<string, unknown>;
+      merged.set(String(r.session_id || r.id), {
+        id: String(r.session_id || r.id),
+        url: String(meta.session_url || ''),
+        order_id: r.order_id || null,
+        amount: Number(r.amount || 0),
+        currency: r.currency || 'INR',
+        status: r.status || 'created',
+        reason: r.reason || null,
+        event: r.event || null,
+        event_id: r.event_id || null,
+        customer_email: r.customer_email || null,
+        customer_name: r.customer_name || null,
+        short_url: null,
+        title: meta.title || r.description || 'Zuup Payment',
+        created_at: r.created_at || new Date().toISOString(),
+      });
+    }
+  } catch {
+    // payments table may not be migrated yet
+  }
+
   const rzpLinksRes = await fetchRazorpayResult<{
     payment_links?: Array<{
       id: string;
