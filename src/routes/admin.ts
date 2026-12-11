@@ -505,82 +505,138 @@ adminRoutes.post('/api/admin/payments/create-link', async (c) => {
     const customerName = String(body.customer_name || body.client_name || 'Zuup Customer');
     const customerEmail = body.customer_email ? String(body.customer_email).trim() : null;
     const customerPhone = body.customer_phone ? String(body.customer_phone).trim() : null;
+    const reason = String(body.reason || '').trim() || null;
+    const event = String(body.event || '').trim() || null;
+    const event_id = String(body.event_id || '').trim() || null;
+    const redirectUrl = String(body.redirect_url || 'https://zuup.dev');
 
-    const rzpRes = await fetch('https://api.razorpay.com/v1/payment_links', {
+    // Create a Razorpay order for the Zuup-hosted checkout page (/pay?session=).
+    // This replaces the Razorpay rzp.io short link with a Zuup-owned session URL.
+    const orderRes = await fetch('https://api.razorpay.com/v1/orders', {
       method: 'POST',
       headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         amount: Math.round(amount * 100),
         currency: String(body.currency || 'INR'),
-        description,
-        customer: {
-          name: customerName,
-          ...(customerEmail ? { email: customerEmail } : {}),
-          ...(customerPhone ? { contact: customerPhone } : {}),
+        receipt: `rcpt_${Math.floor(Date.now() / 1000)}`,
+        notes: {
+          reason: reason || '',
+          event: event || '',
+          event_id: event_id || '',
+          client_name: String(body.client_name || 'Zuup'),
+          description,
         },
-        notify: {
-          sms: Boolean(customerPhone),
-          email: Boolean(customerEmail),
-        },
-        callback_url: 'https://auth.zuup.dev/api/payments/verify-redirect',
-        callback_method: 'get',
       }),
     });
 
-    const linkData = (await rzpRes.json()) as { id?: string; short_url?: string; status?: string; error?: { description?: string } };
-    if (!rzpRes.ok) {
-      const safeStatus = rzpRes.status === 401 || rzpRes.status === 403 ? 502 : (rzpRes.status as 400);
-      return c.json({ error: linkData.error?.description || `Razorpay payment link failed (${rzpRes.status})` }, safeStatus);
+    if (!orderRes.ok) {
+      const err = (await orderRes.json().catch(() => ({}))) as { error?: { description?: string } };
+      const safeStatus = orderRes.status === 401 || orderRes.status === 403 ? 502 : (orderRes.status as 400);
+      return c.json({ error: err.error?.description || `Razorpay order failed (${orderRes.status})` }, safeStatus);
     }
 
-    const dbRecord = {
-      id: linkData.id || `plink_${crypto.randomUUID().slice(0, 8)}`,
-      amount,
-      currency: String(body.currency || 'INR'),
-      description,
+    const order = (await orderRes.json()) as { id: string; amount: number; currency: string };
+    const sessionId = `plink_${crypto.randomUUID().slice(0, 12)}`;
+    const sessionUrl = `${new URL(c.req.url).origin}/pay?session=${sessionId}`;
+
+    const session = {
+      orderId: order.id,
+      amount: order.amount,
+      currency: order.currency || String(body.currency || 'INR'),
+      status: 'pending',
+      redirect_url: redirectUrl,
+      site_name: String(body.client_name || 'Zuup'),
+      notes: { reason, event, event_id },
+      reason,
+      event,
+      event_id,
       customer_email: customerEmail,
       customer_name: customerName,
       customer_phone: customerPhone,
-      short_url: linkData.short_url || null,
-      status: linkData.status || 'created',
-      metadata: {
-        title: String(body.title || description),
-        client_name: String(body.client_name || 'Zuup'),
-      },
+      client_name: String(body.client_name || 'Zuup'),
       created_at: new Date().toISOString(),
     };
 
-    try {
-      const supabaseAdmin = initSupabaseAdmin(c.env);
-      await supabaseAdmin.from('payment_links').upsert(dbRecord, { onConflict: 'id' });
-    } catch {
-      // Optional table guard
+    if (c.env.ZUUP_OAUTH) {
+      await c.env.ZUUP_OAUTH.put(`paysession_${sessionId}`, JSON.stringify(session), {
+        expirationTtl: 3600, // 1 hour
+      });
+    }
+
+    // Persist a "created" payment record in the independent payments DB
+    const dbRecord = {
+      id: order.id,
+      payment_id: null,
+      order_id: order.id,
+      session_id: sessionId,
+      amount,
+      currency: String(body.currency || 'INR'),
+      status: 'created',
+      reason,
+      event,
+      event_id,
+      customer_email: customerEmail,
+      customer_name: customerName,
+      customer_phone: customerPhone,
+      client_name: String(body.client_name || 'Zuup'),
+      photo_url: null,
+      metadata: {
+        title: String(body.title || description),
+        client_name: String(body.client_name || 'Zuup'),
+        session_url: sessionUrl,
+      },
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const supabaseAdmin = initSupabaseAdmin(c.env);
+        await supabaseAdmin.from('payments').insert(dbRecord);
+      } catch {
+        // Non-fatal if schema isn't migrated yet
+      }
     }
 
     if (c.env.ZUUP_OAUTH) {
       try {
         const kvLinksRaw = await c.env.ZUUP_OAUTH.get('recent_payment_links');
         const kvLinks = kvLinksRaw ? (JSON.parse(kvLinksRaw) as unknown[]) : [];
-        kvLinks.unshift({ ...dbRecord, title: description });
+        kvLinks.unshift({ ...dbRecord, title: description, url: sessionUrl });
         await c.env.ZUUP_OAUTH.put('recent_payment_links', JSON.stringify(kvLinks.slice(0, 50)));
       } catch {
         // Ignore KV error
       }
     }
 
+    const link = {
+      id: sessionId,
+      url: sessionUrl,
+      order_id: order.id,
+      amount,
+      currency: String(body.currency || 'INR'),
+      status: 'created',
+      reason,
+      event,
+      event_id,
+      customer_email: customerEmail,
+      customer_name: customerName,
+      short_url: null,
+    };
+
     if (idempotencyKey && c.env.ZUUP_OAUTH) {
       try {
         await c.env.ZUUP_OAUTH.put(
           `payment_link_idempotent_${idempotencyKey}`,
-          JSON.stringify({ ...dbRecord, title: description }),
+          JSON.stringify(link),
           { expirationTtl: 3600 * 24 * 7 },
         );
       } catch {
-        // Ignore KV write failure; link was still created in Razorpay + Supabase
+        // Ignore KV write failure
       }
     }
 
-    return c.json({ success: true, link: { ...dbRecord, title: description } });
+    return c.json({ success: true, link, session_url: sessionUrl }, 201);
   } catch (e: unknown) {
     return c.json({ error: e instanceof Error ? e.message : 'Payment link error' }, 500);
   }

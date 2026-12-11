@@ -53,7 +53,7 @@ async function fulfillPaymentSession(
       const supabaseAdmin = initSupabaseAdmin(env);
       await supabaseAdmin.from('payments').upsert(
         {
-          id: paymentId,
+          id: orderId,
           payment_id: paymentId,
           order_id: orderId,
           session_id: sessionId,
@@ -466,7 +466,7 @@ paymentsRoutes.post('/api/payments/webhook', async (c) => {
       const supabaseAdmin = initSupabaseAdmin(c.env);
       await supabaseAdmin.from('payments').upsert(
         {
-          id: payment.payment_id,
+          id: payment.order_id || payment.payment_id,
           payment_id: payment.payment_id,
           order_id: payment.order_id || null,
           session_id: null,
