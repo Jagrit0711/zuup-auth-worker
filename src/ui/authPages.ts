@@ -619,8 +619,18 @@ export function renderAccountPage(options: {
 
   const extraHead = `<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js" defer></script>
 <style>
-.acc-shell { max-width: 1240px; margin: 0 auto; padding: 28px 24px 72px; display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 28px; align-items: start; }
-.acc-side { position: sticky; top: 84px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 14px; display: grid; gap: 10px; }
+body { background: #07070b; background-image: radial-gradient(900px 520px at 82% -10%, rgba(255,61,127,0.13), transparent 68%), radial-gradient(700px 420px at 5% 22%, rgba(56,189,248,0.07), transparent 72%); }
+.acc-shell { max-width: 1360px; margin: 0 auto; padding: 34px 28px 84px; display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 30px; align-items: start; }
+.acc-side { position: sticky; top: 84px; background: linear-gradient(180deg, rgba(19,19,27,0.96), rgba(10,10,15,0.96)); border: 1px solid rgba(255,255,255,0.13); border-radius: 18px; padding: 14px; display: grid; gap: 12px; box-shadow: 0 24px 70px rgba(0,0,0,0.28); }
+.acc-side::before { content: 'IDENTITY CONSOLE'; display: block; padding: 4px 10px 0; color: #ff8ab3; font: 600 10px/1.2 var(--mono); letter-spacing: 0.16em; }
+.acc-main { min-width: 0; }
+.acc-commandbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; flex-wrap: wrap; padding: 4px 2px 26px; }
+.acc-commandbar h1 { margin: 0 0 5px; font-size: clamp(28px, 3.4vw, 44px); line-height: 1.04; letter-spacing: -0.045em; }
+.acc-commandbar p { margin: 0; max-width: 58ch; color: var(--muted); font-size: 13px; }
+.acc-commandbar .eyebrow { margin-bottom: 9px; color: #ff8ab3; font: 600 11px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; }
+.acc-command-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.acc-section-label { margin: 0 0 16px; color: var(--muted); font: 600 11px/1 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; }
+.acc-side .btn { border-radius: 10px; }
 .acc-nav { display: grid; gap: 4px; }
 .acc-nav-btn {
   display: flex; align-items: center; justify-content: space-between; width: 100%;
@@ -630,7 +640,7 @@ export function renderAccountPage(options: {
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms var(--ease-out);
 }
 .acc-nav-btn:active { transform: scale(0.985); }
-.acc-nav-btn.active { color: var(--ink); background: rgba(255,61,127,0.12); border-color: rgba(255,61,127,0.34); }
+.acc-nav-btn.active { color: var(--ink); background: linear-gradient(90deg, rgba(255,61,127,0.2), rgba(255,61,127,0.06)); border-color: rgba(255,61,127,0.38); box-shadow: inset 3px 0 0 #ff3d7f; }
 .acc-nav-pill { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .acc-nav-btn.active .acc-nav-pill { color: #ff8ab3; }
 .acc-mob-tabs { display: none; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 16px; }
@@ -640,7 +650,7 @@ export function renderAccountPage(options: {
   border: 1px solid rgba(255,61,127,0.38);
   background: radial-gradient(360px circle at var(--mx, 90%) var(--my, 8%), rgba(255,61,127,0.22), transparent 55%),
               radial-gradient(120% 90% at 92% 4%, rgba(255,61,127,0.16), rgba(11,11,16,0.98) 58%);
-  box-shadow: 0 28px 70px -30px rgba(0,0,0,0.9);
+  box-shadow: 0 28px 70px -30px rgba(0,0,0,0.9), 0 0 0 1px rgba(255,255,255,0.03) inset;
   transition: transform 240ms var(--ease-out), border-color 180ms ease;
   transform-style: preserve-3d;
   overflow: hidden;
@@ -648,14 +658,24 @@ export function renderAccountPage(options: {
 .id-card.flipping { transform: rotateY(90deg) scale(0.98); }
 .acc-panel { display: none; }
 .acc-panel.active { display: block; animation: accFade 180ms var(--ease-out); }
+.acc-panel > .card, .acc-panel .grid-2 > .card, .acc-panel .grid-3 > .card { background: linear-gradient(180deg, rgba(18,18,24,0.92), rgba(10,10,14,0.92)); border-color: rgba(255,255,255,0.11); }
+.acc-panel .card h2, .acc-panel .card h3 { letter-spacing: -0.025em; }
+.acc-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 20px; }
+.acc-metric { padding: 15px 16px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,0.025); }
+.acc-metric-label { color: var(--muted); font: 600 10px/1.2 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }
+.acc-metric-value { margin-top: 7px; font-size: 19px; font-weight: 750; letter-spacing: -0.03em; }
 @keyframes accFade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @media (hover: hover) and (pointer: fine) {
   .acc-nav-btn:hover { color: var(--ink); background: rgba(255,255,255,0.04); }
 }
 @media (max-width: 960px) {
-  .acc-shell { grid-template-columns: 1fr; padding-top: 18px; }
+  .acc-shell { grid-template-columns: 1fr; padding: 22px 16px 56px; }
   .acc-side { display: none; }
   .acc-mob-tabs { display: flex; }
+  .acc-commandbar { padding-bottom: 20px; }
+  .acc-command-actions { width: 100%; }
+  .acc-command-actions .btn { flex: 1; }
+  .acc-metrics { grid-template-columns: 1fr; }
 }
 </style>`;
 
@@ -711,7 +731,18 @@ export function renderAccountPage(options: {
     </div>
   </aside>
 
-  <main style="min-width:0">
+  <main class="acc-main">
+    <header class="acc-commandbar">
+      <div>
+        <div class="eyebrow">Personal identity console · ${escapeHtml(shortMemberId)}</div>
+        <h1>Welcome back, ${escapeHtml(displayName)}.</h1>
+        <p>Your Zuup identity, security, verification, connected apps, and data controls in one place.</p>
+      </div>
+      <div class="acc-command-actions">
+        <button type="button" class="btn btn-secondary" onclick="copyAccText(${JSON.stringify(shortMemberId)}, 'Member ID copied')">Copy ID</button>
+        <button type="button" class="btn btn-primary" onclick="switchAccSection('details')">Edit profile</button>
+      </div>
+    </header>
     <div class="acc-mob-tabs" role="tablist" aria-label="Account sections">
       ${navItems
         .map(
@@ -724,16 +755,11 @@ export function renderAccountPage(options: {
 
     <!-- 01 OVERVIEW & ZUUP ID CARD -->
     <section id="sec-overview" class="acc-panel active">
-      <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px;margin-bottom:20px">
-        <div>
-          <div class="badge" style="margin-bottom:8px"><span class="dot"></span>${escapeHtml(shortMemberId)} · ${escapeHtml(staffTitle)}</div>
-          <h1 style="margin:0 0 4px;font-size:30px;letter-spacing:-0.025em">Hello ${escapeHtml(displayName)} !</h1>
-          <div class="mono" style="font-size:13px;color:var(--muted)">${escapeHtml(user.email)}</div>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn btn-secondary" onclick="copyAccText(${JSON.stringify(shortMemberId)}, 'Member ID copied')">Copy Member ID</button>
-          <button type="button" class="btn btn-primary" onclick="switchAccSection('details')">Edit Details</button>
-        </div>
+      <div class="acc-section-label">01 / Identity snapshot</div>
+      <div class="acc-metrics">
+        <div class="acc-metric"><div class="acc-metric-label">Access tier</div><div class="acc-metric-value">${escapeHtml(staffTitle)}</div></div>
+        <div class="acc-metric"><div class="acc-metric-label">Identity status</div><div class="acc-metric-value" style="color:${kyc ? '#86efac' : '#fcd34d'}">${kyc ? 'Verified' : 'Action needed'}</div></div>
+        <div class="acc-metric"><div class="acc-metric-label">Member since</div><div class="acc-metric-value">${escapeHtml((user.createdAt || '').slice(0, 10) || '2026')}</div></div>
       </div>
 
       <div class="grid-2" style="align-items:stretch;margin-bottom:20px">
