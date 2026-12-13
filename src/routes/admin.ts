@@ -690,6 +690,40 @@ adminRoutes.get('/api/admin/payment-links', async (c) => {
     // payments table may not be migrated yet
   }
 
+  // Keep newly-created Zuup-hosted links visible even when the optional
+  // payments table is unavailable or its insert is delayed. The KV record is
+  // written in the same request that returns the link to the admin console.
+  if (c.env.ZUUP_OAUTH) {
+    try {
+      const raw = await c.env.ZUUP_OAUTH.get('recent_payment_links');
+      const recent = raw ? (JSON.parse(raw) as Array<Record<string, unknown>>) : [];
+      for (const row of recent) {
+        const meta = (row.metadata || {}) as Record<string, unknown>;
+        const sessionId = String(row.session_id || meta.session_id || '').trim();
+        const sessionUrl = String(row.url || meta.session_url || '').trim();
+        if (!sessionId || !sessionUrl) continue;
+        merged.set(sessionId, {
+          id: sessionId,
+          url: sessionUrl,
+          order_id: row.order_id || null,
+          amount: Number(row.amount || 0),
+          currency: row.currency || 'INR',
+          status: row.status || 'created',
+          reason: row.reason || null,
+          event: row.event || null,
+          event_id: row.event_id || null,
+          customer_email: row.customer_email || null,
+          customer_name: row.customer_name || null,
+          short_url: null,
+          title: row.title || meta.title || 'Zuup Payment',
+          created_at: row.created_at || new Date().toISOString(),
+        });
+      }
+    } catch {
+      // Ignore an unavailable or malformed optional KV record.
+    }
+  }
+
   const rzpLinksRes = await fetchRazorpayResult<{
     payment_links?: Array<{
       id: string;
