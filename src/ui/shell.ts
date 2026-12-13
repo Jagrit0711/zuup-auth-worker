@@ -7,6 +7,7 @@ export interface ShellUserBadge {
   name: string;
   role: string;
   isStaff: boolean;
+  photoUrl?: string | null;
 }
 
 export const BASE_CSS = `
@@ -193,7 +194,13 @@ ${
       ${
         userBadge
           ? `${userBadge.isStaff ? `<a href="https://dash.zuup.dev" class="btn btn-secondary" style="padding:7px 12px;font-size:12px">Control Plane</a>` : ''}
-             <a href="/account" class="btn btn-primary" style="padding:7px 13px;font-size:12px">${escapeHtml(userBadge.name)}</a>`
+             <a href="/account" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:7px;padding:6px 11px 6px 7px;font-size:12px">
+               <span style="position:relative;width:24px;height:24px;display:grid;place-items:center;border-radius:7px;overflow:hidden;background:rgba(255,255,255,0.14);font-size:11px;font-weight:700">
+                 ${userBadge.photoUrl ? `<img src="${escapeHtml(userBadge.photoUrl)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'" style="width:100%;height:100%;object-fit:cover" />` : ''}
+                 <span style="${userBadge.photoUrl ? 'display:none;' : ''}position:absolute;inset:0;place-items:center">${escapeHtml(userBadge.name.slice(0, 1).toUpperCase())}</span>
+               </span>
+               <span>${escapeHtml(userBadge.name)}</span>
+             </a>`
           : `<a href="/login" class="btn btn-primary" style="padding:8px 14px">Sign In</a>`
       }
       <button type="button" class="btn btn-secondary mobile-nav-btn" style="padding:7px 10px" onclick="document.getElementById('zuup-mob-nav')?.classList.toggle('open')" aria-label="Toggle Menu">Menu</button>

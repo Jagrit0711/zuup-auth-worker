@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import type { AppEnv } from '../types';
 import { initSupabaseAnon } from '../lib/supabase';
+import { resolveUserPhoto } from '../lib/photo';
 import { isStaffRole, resolveUserRole } from '../lib/rbac';
 import {
   renderApiExplorerPage,
@@ -27,11 +28,13 @@ async function detectPublicSession(c: import('hono').Context<AppEnv>) {
       .filter(Boolean);
     const role = resolveUserRole(extraAdmins, { email: data.user.email, app_metadata: appMeta });
     const isStaff = isStaffRole(role) || (Array.isArray(appMeta.permissions) && appMeta.permissions.length > 0);
+    const photoUrl = await resolveUserPhoto(c.env, data.user.id, data.user.email || '', meta);
     return {
       email: data.user.email || '',
       name: String(meta.full_name || meta.name || data.user.email?.split('@')[0] || 'Member'),
       role,
       isStaff,
+      photoUrl,
     };
   } catch {
     return null;
