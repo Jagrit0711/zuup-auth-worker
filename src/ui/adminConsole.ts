@@ -1046,8 +1046,8 @@ export function renderAdminConsole(): string {
                     <td><span class="badge" :class="l.status === 'paid' ? 'badge-ok' : (l.status === 'cancelled' || l.status === 'expired' ? 'badge-err' : 'badge-warn')" x-text="l.status || 'created'"></span></td>
                     <td>
                       <div style="display:flex;gap:6px;flex-wrap:wrap">
-                        <a x-show="l.short_url" :href="l.short_url" target="_blank" class="btn btn-secondary btn-sm">Open</a>
-                        <button x-show="l.short_url" class="btn btn-secondary btn-sm" @click="copyText(l.short_url)">Copy</button>
+                        <a x-show="l.url || l.short_url" :href="l.url || l.short_url" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Open</a>
+                        <button x-show="l.url || l.short_url" class="btn btn-secondary btn-sm" @click="copyText(l.url || l.short_url)">Copy</button>
                         <button x-show="l.status === 'created'" class="btn btn-danger btn-sm" @click="cancelPaymentLink(l.id)">Cancel</button>
                       </div>
                     </td>
@@ -2188,7 +2188,8 @@ function controlPlane() {
       try {
         const res = await this.api('/api/admin/payments/create-link', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(this.modal.data) });
         this.modal = null;
-        if (res.link?.short_url) this.generatedUrlBox = { title: 'Payment Link Ready', url: res.link.short_url };
+        const paymentUrl = res.link?.url || res.session_url || res.link?.short_url;
+        if (paymentUrl) this.generatedUrlBox = { title: 'Payment Link Ready', url: paymentUrl };
         this.notify('Payment link created');
         await this.refreshActive();
       } catch (e) { this.notify(e.message, false); }

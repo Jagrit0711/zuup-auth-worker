@@ -39,14 +39,19 @@ async function detectPublicSession(c: import('hono').Context<AppEnv>) {
 }
 
 publicRoutes.get('/', async (c) => {
+  // The shell is personalized from the HttpOnly SSO cookie. Never let an
+  // anonymous CDN response be reused for a signed-in visitor (or vice versa).
+  c.header('Cache-Control', 'private, no-store, max-age=0');
   const user = await detectPublicSession(c);
   return c.html(renderHomePage(user));
 });
 publicRoutes.get('/docs', async (c) => {
+  c.header('Cache-Control', 'private, no-store, max-age=0');
   const user = await detectPublicSession(c);
   return c.html(renderDocsPage(user));
 });
 publicRoutes.get('/api', async (c) => {
+  c.header('Cache-Control', 'private, no-store, max-age=0');
   const user = await detectPublicSession(c);
   return c.html(renderApiExplorerPage(user));
 });

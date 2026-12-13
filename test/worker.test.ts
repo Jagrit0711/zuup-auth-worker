@@ -356,15 +356,15 @@ test('Telemetry, status, and payment link GET callback enforce auth and render c
   const telBody = (await telAuth.json()) as { configured: boolean };
   assert.equal(telBody.configured, false);
 
-  // GET /api/payments/verify-redirect renders confirmation HTML cleanly
+  // An unsigned Payment Link callback must not be allowed to claim payment.
   const payRedirect = await app.request(
     'https://auth.zuup.dev/api/payments/verify-redirect?razorpay_payment_id=pay_test_1&razorpay_payment_link_status=paid',
     {},
     env,
   );
-  assert.equal(payRedirect.status, 200);
+  assert.equal(payRedirect.status, 400);
   const payHtml = await payRedirect.text();
-  assert.ok(payHtml.includes('Payment Verified'));
+  assert.ok(payHtml.includes('Could Not Be Verified'));
 });
 
 test('Official Zuup logo assets, landing page, RBAC roles, and support ticket routes work end-to-end', async () => {

@@ -1847,9 +1847,10 @@ export function renderPayPage(options: {
   currency: string;
   siteName: string;
   razorpayKeyId: string;
+  callbackUrl: string;
   alreadyPaid: boolean;
 }): string {
-  const { sessionId, orderId, amountPaise, currency, siteName, razorpayKeyId, alreadyPaid } = options;
+  const { sessionId, orderId, amountPaise, currency, siteName, razorpayKeyId, callbackUrl, alreadyPaid } = options;
   const formattedAmount = (amountPaise / 100).toFixed(2);
   const body = `
 <main style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px">
@@ -1875,45 +1876,17 @@ export function renderPayPage(options: {
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>
 function openCheckout() {
-  const alertEl = document.getElementById('pay-alert');
   const rzp = new Razorpay({
     key: ${JSON.stringify(razorpayKeyId)},
     amount: ${JSON.stringify(amountPaise)},
     currency: ${JSON.stringify(currency)},
     name: ${JSON.stringify(siteName)},
     order_id: ${JSON.stringify(orderId)},
+    // Server-side fallback for UPI/app flows and browsers that do not return
+    // reliably to the Checkout handler.
+    callback_url: ${JSON.stringify(callbackUrl)},
+    redirect: true,
     theme: { color: '#FF3D7F' },
-    handler: async function(response) {
-      const btn = document.getElementById('pay-btn');
-      btn.disabled = true;
-      btn.textContent = 'Verifying Signature...';
-      try {
-        const verifyReq = await fetch('/api/payments/verify-session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            session_id: ${JSON.stringify(sessionId)},
-            razorpay_order_id: response.razorpay_order_id,
-            razorpay_payment_id: response.razorpay_payment_id,
-            razorpay_signature: response.razorpay_signature
-          })
-        });
-        const verifyData = await verifyReq.json();
-        if (!verifyReq.ok) throw new Error(verifyData.error || 'Verification failed');
-        try {
-          if (window.opener && !window.opener.closed) {
-            window.opener.postMessage({ type: 'ZUUP_PAYMENT', status: 'success', url: verifyData.redirect_url }, '*');
-          }
-        } catch {}
-        window.location.href = verifyData.redirect_url;
-      } catch (err) {
-        alertEl.style.display = 'block';
-        alertEl.className = 'alert alert-err';
-        alertEl.textContent = err.message;
-        btn.disabled = false;
-        btn.textContent = 'Pay Now';
-      }
-    }
   });
   rzp.open();
 }

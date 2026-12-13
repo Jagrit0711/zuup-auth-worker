@@ -33,6 +33,22 @@ interface PaymentSession {
   event_id?: string;
 }
 
+async function verifyRazorpayHmac(payload: string, signature: string, secret: string): Promise<boolean> {
+  if (!payload || !signature || !secret) return false;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret.trim()),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const digest = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
+  const expected = Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+  return constantTimeEqual(expected, signature.toLowerCase());
+}
+
 async function fulfillPaymentSession(
   env: Env,
   sessionId: string,
@@ -209,6 +225,7 @@ paymentsRoutes.get('/pay', async (c) => {
       currency: session.currency || 'INR',
       siteName: session.site_name || 'Zuup',
       razorpayKeyId: (c.env.RAZORPAY_KEY_ID || '').trim(),
+      callbackUrl: `${new URL('/api/payments/verify-redirect', c.req.url).toString()}?session_id=${encodeURIComponent(sessionId)}`,
       alreadyPaid: session.status === 'paid',
     }),
   );
@@ -216,12 +233,22 @@ paymentsRoutes.get('/pay', async (c) => {
 
 paymentsRoutes.get('/api/payments/verify-redirect', async (c) => {
   const linkId = c.req.query('razorpay_payment_link_id') || '';
+  const referenceId = c.req.query('razorpay_payment_link_reference_id') || '';
   const paymentId = c.req.query('razorpay_payment_id') || '';
   const status = c.req.query('razorpay_payment_link_status') || 'paid';
-  if (linkId && c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+  const signature = c.req.query('razorpay_signature') || '';
+  // Razorpay Payment Link callbacks are user-facing GET redirects. Do not
+  // trust a forged `status=paid` query string.
+  const linkPayload = `${linkId}|${referenceId}|${status}|${paymentId}`;
+  const linkSignatureValid = Boolean(
+    linkId && referenceId && paymentId && signature && c.env.RAZORPAY_KEY_SECRET &&
+      await verifyRazorpayHmac(linkPayload, signature, c.env.RAZORPAY_KEY_SECRET),
+  );
+  const verifiedStatus = linkSignatureValid ? status : 'failed';
+  if (linkId && linkSignatureValid && c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
     try {
       const supabaseAdmin = initSupabaseAdmin(c.env);
-      await supabaseAdmin.from('payment_links').update({ status }).eq('id', linkId);
+      await supabaseAdmin.from('payment_links').update({ status: verifiedStatus }).eq('id', linkId);
       if (paymentId) {
         await supabaseAdmin.from('payments').upsert(
           {
@@ -230,7 +257,7 @@ paymentsRoutes.get('/api/payments/verify-redirect', async (c) => {
             order_id: linkId,
             amount: 0,
             currency: 'INR',
-            status,
+            status: verifiedStatus,
             client_name: 'Zuup Payment Link',
             created_at: new Date().toISOString(),
           },
@@ -246,21 +273,23 @@ paymentsRoutes.get('/api/payments/verify-redirect', async (c) => {
       const raw = await c.env.ZUUP_OAUTH.get('recent_payment_links');
       if (raw) {
         const list = JSON.parse(raw) as Array<Record<string, unknown>>;
-        const next = list.map((item) => (item.id === linkId ? { ...item, status } : item));
+        const next = list.map((item) => (item.id === linkId ? { ...item, status: verifiedStatus } : item));
         await c.env.ZUUP_OAUTH.put('recent_payment_links', JSON.stringify(next));
       }
     } catch {
       // Ignore KV update error
     }
   }
-  const safeStatus = status === 'paid' ? 'Payment Verified' : `Payment Status: ${status}`;
+  const safeStatus = linkSignatureValid
+    ? verifiedStatus === 'paid' ? 'Payment Verified' : `Payment Status: ${verifiedStatus}`
+    : 'Payment Callback Could Not Be Verified';
   return c.html(`<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeStatus} — Zuup</title>
 <style>body{margin:0;background:#050505;color:#fff;font-family:Inter,system-ui,sans-serif;min-height:100dvh;display:grid;place-items:center;padding:24px}.card{max-width:440px;width:100%;background:#0d0d10;border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:28px;text-align:center}.badge{display:inline-block;padding:4px 10px;border-radius:6px;background:rgba(255,61,127,.14);color:#FF3D7F;font-size:12px;font-weight:600;margin-bottom:12px}a{display:inline-block;margin-top:18px;padding:10px 18px;background:#FF3D7F;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px}</style>
 </head>
 <body><div class="card"><span class="badge">Zuup Payments</span><h1 style="margin:0 0 8px;font-size:22px">${safeStatus}</h1><p style="margin:0;color:#a1a1aa;font-size:14px">${paymentId ? `Payment ID: ${paymentId.replace(/</g, '&lt;')}` : 'Transaction recorded.'}</p><a href="https://zuup.dev">Return to Zuup</a></div></body>
-</html>`);
+  </html>`, linkSignatureValid ? 200 : 400);
 });
 
 paymentsRoutes.post('/api/payments/verify-redirect', async (c) => {
@@ -284,9 +313,9 @@ paymentsRoutes.post('/api/payments/verify-redirect', async (c) => {
   const safeBack = safeRedirectUrl(session.redirect_url, 'https://zuup.dev');
 
   let status = 'failed';
-  if (!error_code && razorpay_signature) {
+  if (!error_code && razorpay_order_id === session.orderId && razorpay_signature) {
     const isValid = await verifyRazorpaySignature(
-      razorpay_order_id,
+      session.orderId,
       razorpay_payment_id,
       razorpay_signature,
       c.env.RAZORPAY_KEY_SECRET,
@@ -335,8 +364,12 @@ paymentsRoutes.post('/api/payments/verify-session', async (c) => {
   if (!sessionDataStr) return c.json({ error: 'Session expired or not found' }, 404);
   const session = JSON.parse(sessionDataStr) as PaymentSession;
 
+  if (razorpay_order_id !== session.orderId) {
+    return c.json({ error: 'Payment order does not match this session' }, 400);
+  }
+
   const isValid = await verifyRazorpaySignature(
-    razorpay_order_id,
+    session.orderId,
     razorpay_payment_id,
     razorpay_signature,
     c.env.RAZORPAY_KEY_SECRET,
