@@ -12,6 +12,48 @@ export interface UserPhoto {
   updated_at: string;
 }
 
+const PHOTO_SOURCE_PRIORITY: Record<UserPhoto['source'], number> = {
+  google: 1,
+  github: 1,
+  manual: 2,
+  upload: 2,
+};
+
+/** Read the canonical primary photo before falling back to provider metadata. */
+async function getPrimaryPhoto(env: Env, userId: string): Promise<UserPhoto | null> {
+  if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const admin = initSupabaseAdmin(env);
+      const { data } = await admin
+        .from('user_photos')
+        .select('id, user_id, email, photo_url, source, is_primary, created_at, updated_at')
+        .eq('user_id', userId)
+        .order('is_primary', { ascending: false })
+        .order('updated_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (data?.photo_url) return data as UserPhoto;
+    } catch {
+      // The table may not exist in older deployments; use the KV fallback below.
+    }
+  }
+
+  if (env.ZUUP_OAUTH) {
+    try {
+      const raw = await env.ZUUP_OAUTH.get(`user_photos_${userId}`);
+      const list = (raw ? JSON.parse(raw) : []) as UserPhoto[];
+      return (
+        list
+          .filter((photo) => photo.user_id === userId && photo.is_primary && photo.photo_url)
+          .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0] || null
+      );
+    } catch {
+      // Ignore an unavailable optional KV binding.
+    }
+  }
+  return null;
+}
+
 /** Resolve the best photo for a user: primary row in user_photos, else Supabase user_metadata avatar_url/picture, else null. */
 export async function resolveUserPhoto(
   env: Env,
@@ -19,24 +61,8 @@ export async function resolveUserPhoto(
   email: string,
   userMetadata?: Record<string, unknown> | null,
 ): Promise<string | null> {
-  if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
-    try {
-      const admin = initSupabaseAdmin(env);
-      const { data } = await admin
-        .from('user_photos')
-        .select('photo_url, is_primary, source')
-        .eq('user_id', userId)
-        .order('is_primary', { ascending: false })
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (data && (data as UserPhoto).photo_url) {
-        return String((data as UserPhoto).photo_url);
-      }
-    } catch {
-      // Table may not be migrated yet; fall back to metadata below
-    }
-  }
+  const primary = await getPrimaryPhoto(env, userId);
+  if (primary?.photo_url) return String(primary.photo_url);
 
   const meta = userMetadata || {};
   const fromMeta =
@@ -53,6 +79,12 @@ export async function setPrimaryPhoto(
   source: UserPhoto['source'] = 'manual',
 ): Promise<void> {
   if (!photoUrl) return;
+
+  const current = await getPrimaryPhoto(env, userId);
+  if (current && PHOTO_SOURCE_PRIORITY[current.source] > PHOTO_SOURCE_PRIORITY[source]) {
+    // A provider refresh must never replace a photo the user explicitly selected.
+    return;
+  }
 
   if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
     try {

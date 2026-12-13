@@ -429,6 +429,14 @@ authRoutes.get('/account', async (c) => {
     }
   }
 
+  // The user_photos row is the canonical avatar shared by every Zuup product.
+  // Copy it into the rendered metadata so the account page never shows a stale
+  // provider URL when the user has already selected another photo.
+  const canonicalPhoto = await resolveUserPhoto(c.env, authed.id, authed.email, fullUserMeta);
+  if (canonicalPhoto) {
+    fullUserMeta = { ...fullUserMeta, photo_url: canonicalPhoto, avatar_url: canonicalPhoto };
+  }
+
   if (loginHistory.length === 0 && c.env.ZUUP_OAUTH) {
     try {
       const rawLogs = await c.env.ZUUP_OAUTH.get('auth_recent_logs');

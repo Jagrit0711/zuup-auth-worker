@@ -615,6 +615,7 @@ export function renderAccountPage(options: {
   const osShort = /Mac OS X/.test(userAgent) ? 'macOS' : /Windows/.test(userAgent) ? 'Windows' : /Linux/.test(userAgent) ? 'Linux' : 'Device';
   const categories = ['All', ...Array.from(new Set(toolboxItems.map((i) => String(i.category || 'Resources'))))];
   const providersList = user.providers && user.providers.length > 0 ? user.providers : ['email'];
+  const avatarFallback = escapeHtml(displayName.slice(0, 1).toUpperCase());
 
   const extraHead = `<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js" defer></script>
 <style>
@@ -675,7 +676,10 @@ export function renderAccountPage(options: {
     <div style="padding:10px 10px 14px;border-bottom:1px solid var(--border)">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
         ${photoUrl
-          ? `<img src="${escapeHtml(photoUrl)}" style="width:38px;height:38px;border-radius:10px;object-fit:cover;border:1px solid rgba(255,61,127,0.36);background:#0b0b0f" />`
+          ? `<div style="position:relative;width:38px;height:38px;flex:0 0 38px">
+              <img src="${escapeHtml(photoUrl)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'" style="width:38px;height:38px;border-radius:10px;object-fit:cover;border:1px solid rgba(255,61,127,0.36);background:#0b0b0f" />
+              <span style="display:none;position:absolute;inset:0;border-radius:10px;background:rgba(255,61,127,0.16);border:1px solid rgba(255,61,127,0.36);place-items:center;font-weight:700;color:#ff8ab3">${avatarFallback}</span>
+            </div>`
           : `<div style="width:38px;height:38px;border-radius:10px;background:rgba(255,61,127,0.16);border:1px solid rgba(255,61,127,0.36);display:grid;place-items:center;font-weight:700;color:#ff8ab3">${escapeHtml(displayName.slice(0, 1).toUpperCase())}</div>`}
         </div>
         <div style="min-width:0">
