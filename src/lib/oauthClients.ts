@@ -299,7 +299,9 @@ export function isRedirectAllowedForClient(client: OAuthClientRecord | null, tar
     const parsed = new URL(targetUri);
     if (isAllowedRedirectUrl(targetUri)) return true;
     if (!client) return false;
-    if (client.allowed_redirect_uris.some((u) => targetUri === u || targetUri.startsWith(u))) {
+    // Redirect URIs are exact allow-list entries. Prefix matching would let a
+    // look-alike host or an unexpected path receive an authorization code.
+    if (client.allowed_redirect_uris.some((u) => targetUri === u)) {
       return true;
     }
     return client.allowed_origins.includes(parsed.origin) || isAllowedOrigin(parsed.origin);
