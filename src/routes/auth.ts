@@ -467,9 +467,21 @@ authRoutes.get('/account', async (c) => {
         appMeta = (freshUser.user.app_metadata || {}) as Record<string, unknown>;
         createdAt = String(freshUser.user.created_at || createdAt);
         lastSignInAt = String(freshUser.user.last_sign_in_at || lastSignInAt);
-        providers = Array.isArray(freshUser.user.identities)
-          ? freshUser.user.identities.map((i) => String(i.provider || 'email'))
-          : [];
+        const identities = Array.isArray(freshUser.user.identities) ? freshUser.user.identities : [];
+        providers = identities.map((i) => String(i.provider || 'email'));
+        // Some older Google sessions keep the avatar only on identity_data, not
+        // in user_metadata. Promote it into the shared photo store on account
+        // load so Auth, Code, Validate, People, and the membership card agree.
+        const identityPhoto = identities
+          .map((identity) => {
+            const data = (identity as { identity_data?: Record<string, unknown> }).identity_data || {};
+            return String(data.avatar_url || data.picture || data.photo_url || '').trim();
+          })
+          .find(Boolean);
+        if (identityPhoto && !String(fullUserMeta.photo_url || fullUserMeta.avatar_url || '').trim()) {
+          await setPrimaryPhoto(c.env, authed.id, authed.email, identityPhoto, 'google');
+          fullUserMeta = { ...fullUserMeta, photo_url: identityPhoto, avatar_url: identityPhoto };
+        }
       }
     } catch {
       // Keep token payload metadata

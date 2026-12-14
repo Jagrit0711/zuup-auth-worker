@@ -627,8 +627,7 @@ export function renderAccountPage(options: {
   const providersList = user.providers && user.providers.length > 0 ? user.providers : ['email'];
   const avatarFallback = escapeHtml(displayName.slice(0, 1).toUpperCase());
 
-  const extraHead = `<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js" defer></script>
-<style>
+  const extraHead = `<style>
 body { background: #07070b; background-image: radial-gradient(900px 520px at 82% -10%, rgba(255,61,127,0.13), transparent 68%), radial-gradient(700px 420px at 5% 22%, rgba(56,189,248,0.07), transparent 72%); }
 .acc-shell { max-width: 1360px; margin: 0 auto; padding: 34px 28px 84px; display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 30px; align-items: start; }
 .acc-side { position: sticky; top: 84px; background: linear-gradient(180deg, rgba(19,19,27,0.96), rgba(10,10,15,0.96)); border: 1px solid rgba(255,255,255,0.13); border-radius: 18px; padding: 14px; display: grid; gap: 12px; box-shadow: 0 24px 70px rgba(0,0,0,0.28); }
@@ -689,6 +688,9 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
 .card-photo-wrap { position:relative; width:100px; height:124px; flex:0 0 100px; overflow:hidden; border-radius:14px; border:1px solid rgba(255,61,127,.52); background:linear-gradient(145deg,#251326,#0c0c14 72%); box-shadow:0 14px 32px rgba(0,0,0,.38); }
 .card-photo-wrap img { display:block; width:100%; height:100%; object-fit:cover; object-position:center top; }
 .card-photo-fallback { display:grid; place-items:center; width:100%; height:100%; color:#ffb0c9; font-size:42px; font-weight:800; background:radial-gradient(circle at 30% 20%,rgba(255,61,127,.3),transparent 52%); }
+.member-code { position:relative; display:grid; place-items:center; width:88px; height:88px; flex-shrink:0; overflow:hidden; border:6px solid #fff; border-radius:10px; background:repeating-conic-gradient(#050505 0 8deg,#fff 8deg 16deg); box-shadow:0 8px 20px rgba(0,0,0,.22); }
+.member-code::before { content:''; position:absolute; inset:12px; border:3px solid #050505; background:radial-gradient(circle at 30% 30%,#fff 0 4px,#050505 4px 8px,#fff 8px 12px,#050505 12px 15px,#fff 15px 100%); mix-blend-mode:screen; }
+.member-code-mark { position:relative; z-index:1; display:grid; place-items:center; width:24px; height:24px; border:2px solid #fff; border-radius:6px; color:#fff; background:#050505; font:800 12px/1 var(--sans); }
 .id-card-barcode { height:48px; margin:16px -22px -22px; padding:8px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px; color:#0b0b12; background:#fff; border-radius:0 0 19px 19px; }
 .id-card-barcode-lines { flex:1; height:26px; background:repeating-linear-gradient(90deg,#050505 0 2px,transparent 2px 5px,#050505 5px 7px,transparent 7px 11px,#050505 11px 12px,transparent 12px 16px); }
 .id-card-barcode-label { font:700 10px/1 var(--mono); letter-spacing:.04em; white-space:nowrap; }
@@ -745,7 +747,6 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
               <span style="display:none;position:absolute;inset:0;border-radius:10px;background:rgba(255,61,127,0.16);border:1px solid rgba(255,61,127,0.36);place-items:center;font-weight:700;color:#ff8ab3">${avatarFallback}</span>
             </div>`
           : `<div style="width:38px;height:38px;border-radius:10px;background:rgba(255,61,127,0.16);border:1px solid rgba(255,61,127,0.36);display:grid;place-items:center;font-weight:700;color:#ff8ab3">${escapeHtml(displayName.slice(0, 1).toUpperCase())}</div>`}
-        </div>
         <div style="min-width:0">
           <div style="font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayName)}</div>
           <div class="mono" style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">@${escapeHtml(username)}</div>
@@ -855,8 +856,8 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
                     </div>
                   </div>
                 </div>
-                <div style="background:#fff;padding:6px;border-radius:10px;width:88px;height:88px;display:grid;place-items:center;flex-shrink:0">
-                  <canvas id="member-qr-canvas" width="76" height="76" aria-label="Zuup ID QR"></canvas>
+                <div class="member-code" title="Profile code for ${escapeHtml(profileUrl)}" aria-label="Profile code">
+                  <span class="member-code-mark">Z</span>
                 </div>
               </div>
               <div style="margin-top:18px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.1);display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
@@ -1480,14 +1481,6 @@ function toggleIdCardSide() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  const canvas = document.getElementById('member-qr-canvas');
-  if (canvas && window.QRCode) {
-    window.QRCode.toCanvas(canvas, ${JSON.stringify(profileUrl)}, {
-      width: 76,
-      margin: 1,
-      color: { dark: '#050505', light: '#ffffff' }
-    });
-  }
   const card = document.getElementById('zuup-id-card');
   const canTilt = window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (card && canTilt) {
