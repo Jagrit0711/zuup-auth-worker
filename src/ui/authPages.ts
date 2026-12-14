@@ -679,6 +679,20 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
 .acc-hero-kicker { color:#ffb0c9; font:600 10px/1 var(--mono); letter-spacing:.16em; text-transform:uppercase; }
 .acc-hero h1 { max-width:12ch; }
 .acc-hero-status { display:grid; gap:8px; min-width:210px; padding:12px; border:1px solid rgba(255,255,255,.12); border-radius:14px; background:rgba(4,4,8,.32); }
+.acc-shell { display:flex; align-items:flex-start; gap:24px; width:min(1440px,calc(100% - 40px)); padding:30px 0 76px; }
+.acc-side { flex:0 0 252px; width:252px; min-width:252px; }
+.acc-side > *, .acc-nav { width:100%; min-width:0; }
+.acc-main { flex:1 1 auto; width:calc(100% - 276px); min-width:0; }
+.id-card-stage { width:100%; max-width:700px; margin:0 auto; }
+.id-card { aspect-ratio:1.58; min-height:385px; padding:22px; border-radius:20px; }
+.id-card-front-body { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:18px; align-items:center; min-height:220px; }
+.card-photo-wrap { position:relative; width:100px; height:124px; flex:0 0 100px; overflow:hidden; border-radius:14px; border:1px solid rgba(255,61,127,.52); background:linear-gradient(145deg,#251326,#0c0c14 72%); box-shadow:0 14px 32px rgba(0,0,0,.38); }
+.card-photo-wrap img { display:block; width:100%; height:100%; object-fit:cover; object-position:center top; }
+.card-photo-fallback { display:grid; place-items:center; width:100%; height:100%; color:#ffb0c9; font-size:42px; font-weight:800; background:radial-gradient(circle at 30% 20%,rgba(255,61,127,.3),transparent 52%); }
+.id-card-barcode { height:48px; margin:16px -22px -22px; padding:8px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px; color:#0b0b12; background:#fff; border-radius:0 0 19px 19px; }
+.id-card-barcode-lines { flex:1; height:26px; background:repeating-linear-gradient(90deg,#050505 0 2px,transparent 2px 5px,#050505 5px 7px,transparent 7px 11px,#050505 11px 12px,transparent 12px 16px); }
+.id-card-barcode-label { font:700 10px/1 var(--mono); letter-spacing:.04em; white-space:nowrap; }
+.card-photo { width:100%; height:100%; border:0; border-radius:0; box-shadow:none; }
 .acc-panel { display: none; }
 .acc-panel.active { display: block; animation: accFade 180ms var(--ease-out); }
 .acc-panel > .card, .acc-panel .grid-2 > .card, .acc-panel .grid-3 > .card { background: linear-gradient(180deg, rgba(18,18,24,0.92), rgba(10,10,14,0.92)); border-color: rgba(255,255,255,0.11); }
@@ -692,7 +706,7 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
   .acc-nav-btn:hover { color: var(--ink); background: rgba(255,255,255,0.04); }
 }
 @media (max-width: 960px) {
-  .acc-shell { grid-template-columns: 1fr; padding: 22px 16px 56px; }
+  .acc-shell { display:block; width:calc(100% - 28px); padding:22px 0 56px; }
   .acc-side { display: none; }
   .acc-mob-tabs { display: flex; }
   .acc-commandbar { padding-bottom: 20px; }
@@ -702,6 +716,10 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
   .acc-hero-grid { grid-template-columns:1fr; }
   .acc-hero-status { min-width:0; }
   .wallet-actions { grid-template-columns:1fr; }
+  .acc-main { width:100%; }
+  .id-card { aspect-ratio:auto; min-height:0; padding:18px; }
+  .id-card-front-body { grid-template-columns:1fr; min-height:0; }
+  .id-card-barcode { margin:16px -18px -18px; border-radius:0 0 17px 17px; }
 }
 </style>`;
 
@@ -820,18 +838,21 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
             </div>
 
             <div id="id-card-front">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:16px">
-                <div style="display:flex;align-items:center;gap:12px;min-width:0">
-                  ${photoUrl
-                    ? `<img class="card-photo" src="${escapeHtml(photoUrl)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'" />`
-                    : `<div class="card-photo" style="display:grid;place-items:center;color:#ff8ab3;font-size:28px;font-weight:800">${escapeHtml(avatarFallback)}</div>`}
-                  <div style="min-width:0">
-                  <div style="font-size:22px;font-weight:800;letter-spacing:-0.025em;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayName)}</div>
-                  <div class="mono" style="font-size:12px;color:var(--muted);margin-bottom:10px">@${escapeHtml(username)} · Zuup member</div>
-                  <div style="display:flex;flex-wrap:wrap;gap:6px">
-                    <span class="badge" style="font-size:11px">${escapeHtml(staffTitle)}</span>
-                    <span class="badge badge-info" style="font-size:11px">${passkeys.length} Passkey${passkeys.length === 1 ? '' : 's'}</span>
+              <div class="id-card-front-body">
+                <div style="display:flex;align-items:center;gap:16px;min-width:0">
+                  <div class="card-photo-wrap">
+                    ${photoUrl
+                      ? `<img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(displayName)}" referrerpolicy="no-referrer" onerror="this.hidden=true;this.nextElementSibling.hidden=false" /><span class="card-photo-fallback" hidden>${escapeHtml(avatarFallback)}</span>`
+                      : `<span class="card-photo-fallback">${escapeHtml(avatarFallback)}</span>`}
                   </div>
+                  <div style="min-width:0">
+                    <div class="mono" style="font-size:10px;color:#ff8ab3;letter-spacing:.14em;text-transform:uppercase;margin-bottom:7px">Zuup member</div>
+                    <div style="font-size:clamp(22px,3vw,32px);font-weight:800;letter-spacing:-0.04em;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayName)}</div>
+                    <div class="mono" style="font-size:12px;color:var(--muted);margin-bottom:12px">@${escapeHtml(username)}</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:6px">
+                      <span class="badge" style="font-size:11px">${escapeHtml(staffTitle)}</span>
+                      <span class="badge badge-info" style="font-size:11px">${passkeys.length} Passkey${passkeys.length === 1 ? '' : 's'}</span>
+                    </div>
                   </div>
                 </div>
                 <div style="background:#fff;padding:6px;border-radius:10px;width:88px;height:88px;display:grid;place-items:center;flex-shrink:0">
@@ -851,6 +872,10 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
                   <div class="mono" style="font-size:10px;color:var(--muted)">SESSION</div>
                   <div class="mono" style="font-size:12px;margin-top:2px;color:#86efac">PROTECTED</div>
                 </div>
+              </div>
+              <div class="id-card-barcode" aria-label="Public profile link">
+                <div class="id-card-barcode-lines" aria-hidden="true"></div>
+                <span class="id-card-barcode-label">people.zuup.dev/${escapeHtml(publicUsername || 'member')}</span>
               </div>
             </div>
 
