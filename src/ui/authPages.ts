@@ -683,10 +683,13 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
 .acc-side > *, .acc-nav { width:100%; min-width:0; }
 .acc-main { flex:1 1 auto; width:calc(100% - 276px); min-width:0; }
 .acc-panel .grid-2 > * { min-width:0; }
-.id-card-layout { grid-template-columns:minmax(0,540px) minmax(280px,1fr); }
-.id-card-stage { width:100%; max-width:540px; min-width:0; margin:0 auto; }
-.id-card { width:100%; max-width:540px; min-width:0; aspect-ratio:1.58; min-height:0; padding:22px; border-radius:20px; }
-.id-card-front-body { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:18px; align-items:center; min-height:220px; }
+.acc-panel .id-card-layout { grid-template-columns:minmax(0,620px) minmax(320px,1fr); }
+.acc-panel .id-card-stage { width:100%; max-width:620px; min-width:0; margin:0 auto; }
+.acc-panel .id-card { display:flex; flex-direction:column; width:100%; max-width:620px; min-width:0; min-height:388px; height:auto; padding:22px; border-radius:20px; }
+.id-card-header { flex:0 0 auto; }
+.id-card-face { min-height:0; }
+.id-card-face#id-card-front { display:flex; flex:1 1 auto; flex-direction:column; }
+.id-card-front-body { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:18px; align-items:center; flex:1 1 auto; min-height:0; padding:24px 0 18px; }
 .id-card-front-body > * { min-width:0; }
 .card-photo-wrap { position:relative; width:100px; height:124px; flex:0 0 100px; overflow:hidden; border-radius:14px; border:1px solid rgba(255,61,127,.52); background:linear-gradient(145deg,#251326,#0c0c14 72%); box-shadow:0 14px 32px rgba(0,0,0,.38); }
 .card-photo-wrap img { display:block; width:100%; height:100%; object-fit:cover; object-position:center top; }
@@ -694,7 +697,8 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
 .member-code { position:relative; display:grid; place-items:center; width:88px; height:88px; flex-shrink:0; overflow:hidden; border:6px solid #fff; border-radius:10px; background:repeating-conic-gradient(#050505 0 8deg,#fff 8deg 16deg); box-shadow:0 8px 20px rgba(0,0,0,.22); }
 .member-code::before { content:''; position:absolute; inset:12px; border:3px solid #050505; background:radial-gradient(circle at 30% 30%,#fff 0 4px,#050505 4px 8px,#fff 8px 12px,#050505 12px 15px,#fff 15px 100%); mix-blend-mode:screen; }
 .member-code-mark { position:relative; z-index:1; display:grid; place-items:center; width:24px; height:24px; border:2px solid #fff; border-radius:6px; color:#fff; background:#050505; font:800 12px/1 var(--sans); }
-.id-card-barcode { height:48px; margin:16px -22px -22px; padding:8px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px; color:#0b0b12; background:#fff; border-radius:0 0 19px 19px; }
+.id-card-meta { flex:0 0 auto; margin-top:auto; padding-top:14px; border-top:1px solid rgba(255,255,255,0.1); }
+.id-card-barcode { flex:0 0 48px; height:48px; margin:18px -22px -22px; padding:8px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px; color:#0b0b12; background:#fff; border-radius:0 0 19px 19px; }
 .id-card-barcode-lines { flex:1; height:26px; background:repeating-linear-gradient(90deg,#050505 0 2px,transparent 2px 5px,#050505 5px 7px,transparent 7px 11px,#050505 11px 12px,transparent 12px 16px); }
 .id-card-barcode-label { max-width:45%; overflow:hidden; text-overflow:ellipsis; font:700 10px/1 var(--mono); letter-spacing:.04em; white-space:nowrap; }
 .card-photo { width:100%; height:100%; border:0; border-radius:0; box-shadow:none; }
@@ -722,11 +726,12 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
   .acc-hero-status { min-width:0; }
   .wallet-actions { grid-template-columns:1fr; }
   .acc-main { width:100%; }
-  .id-card-layout { grid-template-columns:1fr; }
-  .id-card-layout > .id-card-stage { max-width:540px; justify-self:center; }
-  .id-card { aspect-ratio:auto; min-height:0; padding:18px; }
+  .acc-panel .id-card-layout { grid-template-columns:1fr; }
+  .acc-panel .id-card-layout > .id-card-stage { max-width:620px; justify-self:center; }
+  .acc-panel .id-card { min-height:0; padding:18px; }
   .id-card-front-body { grid-template-columns:1fr; min-height:0; }
-  .id-card-barcode { margin:16px -18px -18px; border-radius:0 0 17px 17px; }
+  .id-card-meta { margin-top:0; }
+  .id-card-barcode { margin:18px -18px -18px; border-radius:0 0 17px 17px; }
 }
 </style>`;
 
@@ -829,7 +834,7 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
       <div class="grid-2 id-card-layout" style="align-items:stretch;margin-bottom:20px">
         <div class="id-card-stage">
           <div id="zuup-id-card" class="id-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;gap:10px">
+            <div class="id-card-header" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0;gap:10px">
               <div style="display:flex;align-items:center;gap:10px">
                 <span class="brand-mark" style="width:32px;height:32px">${ZUUP_LOGO_SVG}</span>
                 <div>
@@ -843,7 +848,7 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
               </div>
             </div>
 
-            <div id="id-card-front">
+            <div id="id-card-front" class="id-card-face">
               <div class="id-card-front-body">
                 <div style="display:flex;align-items:center;gap:16px;min-width:0">
                   <div class="card-photo-wrap">
@@ -865,7 +870,7 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
                   <span class="member-code-mark">Z</span>
                 </div>
               </div>
-              <div style="margin-top:18px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.1);display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+              <div class="id-card-meta" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px">
                 <div>
                   <div class="mono" style="font-size:10px;color:var(--muted)">MEMBER SINCE</div>
                   <div class="mono" style="font-size:12px;margin-top:2px">${escapeHtml((user.createdAt || '').slice(0, 10) || '2026')}</div>
@@ -885,7 +890,7 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
               </div>
             </div>
 
-            <div id="id-card-back" style="display:none">
+            <div id="id-card-back" class="id-card-face" style="display:none">
               <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;font-size:12px">
                 <div style="padding:10px;border-radius:8px;background:rgba(5,5,5,0.65);border:1px solid var(--border)">
                   <div class="mono" style="font-size:10px;color:var(--muted)">LEGAL NAME</div>
