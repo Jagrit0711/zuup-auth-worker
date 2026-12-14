@@ -54,7 +54,16 @@ app.use(
       ],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
-      imgSrc: ["'self'", 'data:', 'https://zuup.dev', 'https://*.zuup.dev', 'https://lh3.googleusercontent.com', 'https://d1lppblt9t2x15.cloudfront.net'],
+      imgSrc: [
+        "'self'",
+        'data:',
+        'https://zuup.dev',
+        'https://*.zuup.dev',
+        'https://lh3.googleusercontent.com',
+        'https://avatars.githubusercontent.com',
+        'https://images.githubusercontent.com',
+        'https://d1lppblt9t2x15.cloudfront.net',
+      ],
       connectSrc: [
         "'self'",
         'https://auth.zuup.dev',

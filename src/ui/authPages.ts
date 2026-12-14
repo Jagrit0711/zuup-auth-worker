@@ -682,9 +682,12 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
 .acc-side { flex:0 0 252px; width:252px; min-width:252px; }
 .acc-side > *, .acc-nav { width:100%; min-width:0; }
 .acc-main { flex:1 1 auto; width:calc(100% - 276px); min-width:0; }
-.id-card-stage { width:100%; max-width:700px; margin:0 auto; }
-.id-card { aspect-ratio:1.58; min-height:385px; padding:22px; border-radius:20px; }
+.acc-panel .grid-2 > * { min-width:0; }
+.id-card-layout { grid-template-columns:minmax(0,540px) minmax(280px,1fr); }
+.id-card-stage { width:100%; max-width:540px; min-width:0; margin:0 auto; }
+.id-card { width:100%; max-width:540px; min-width:0; aspect-ratio:1.58; min-height:0; padding:22px; border-radius:20px; }
 .id-card-front-body { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:18px; align-items:center; min-height:220px; }
+.id-card-front-body > * { min-width:0; }
 .card-photo-wrap { position:relative; width:100px; height:124px; flex:0 0 100px; overflow:hidden; border-radius:14px; border:1px solid rgba(255,61,127,.52); background:linear-gradient(145deg,#251326,#0c0c14 72%); box-shadow:0 14px 32px rgba(0,0,0,.38); }
 .card-photo-wrap img { display:block; width:100%; height:100%; object-fit:cover; object-position:center top; }
 .card-photo-fallback { display:grid; place-items:center; width:100%; height:100%; color:#ffb0c9; font-size:42px; font-weight:800; background:radial-gradient(circle at 30% 20%,rgba(255,61,127,.3),transparent 52%); }
@@ -693,7 +696,7 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
 .member-code-mark { position:relative; z-index:1; display:grid; place-items:center; width:24px; height:24px; border:2px solid #fff; border-radius:6px; color:#fff; background:#050505; font:800 12px/1 var(--sans); }
 .id-card-barcode { height:48px; margin:16px -22px -22px; padding:8px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px; color:#0b0b12; background:#fff; border-radius:0 0 19px 19px; }
 .id-card-barcode-lines { flex:1; height:26px; background:repeating-linear-gradient(90deg,#050505 0 2px,transparent 2px 5px,#050505 5px 7px,transparent 7px 11px,#050505 11px 12px,transparent 12px 16px); }
-.id-card-barcode-label { font:700 10px/1 var(--mono); letter-spacing:.04em; white-space:nowrap; }
+.id-card-barcode-label { max-width:45%; overflow:hidden; text-overflow:ellipsis; font:700 10px/1 var(--mono); letter-spacing:.04em; white-space:nowrap; }
 .card-photo { width:100%; height:100%; border:0; border-radius:0; box-shadow:none; }
 .acc-panel { display: none; }
 .acc-panel.active { display: block; animation: accFade 180ms var(--ease-out); }
@@ -719,6 +722,8 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
   .acc-hero-status { min-width:0; }
   .wallet-actions { grid-template-columns:1fr; }
   .acc-main { width:100%; }
+  .id-card-layout { grid-template-columns:1fr; }
+  .id-card-layout > .id-card-stage { max-width:540px; justify-self:center; }
   .id-card { aspect-ratio:auto; min-height:0; padding:18px; }
   .id-card-front-body { grid-template-columns:1fr; min-height:0; }
   .id-card-barcode { margin:16px -18px -18px; border-radius:0 0 17px 17px; }
@@ -821,7 +826,7 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
         <div class="acc-metric"><div class="acc-metric-label">Member since</div><div class="acc-metric-value">${escapeHtml((user.createdAt || '').slice(0, 10) || '2026')}</div></div>
       </div>
 
-      <div class="grid-2" style="align-items:stretch;margin-bottom:20px">
+      <div class="grid-2 id-card-layout" style="align-items:stretch;margin-bottom:20px">
         <div class="id-card-stage">
           <div id="zuup-id-card" class="id-card">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;gap:10px">

@@ -472,15 +472,17 @@ authRoutes.get('/account', async (c) => {
         // Some older Google sessions keep the avatar only on identity_data, not
         // in user_metadata. Promote it into the shared photo store on account
         // load so Auth, Code, Validate, People, and the membership card agree.
-        const identityPhoto = identities
+        const identityPhotoRecord = identities
           .map((identity) => {
             const data = (identity as { identity_data?: Record<string, unknown> }).identity_data || {};
-            return String(data.avatar_url || data.picture || data.photo_url || '').trim();
+            const photo = String(data.avatar_url || data.picture || data.photo_url || '').trim();
+            return { provider: String(identity.provider || ''), photo };
           })
-          .find(Boolean);
-        if (identityPhoto && !String(fullUserMeta.photo_url || fullUserMeta.avatar_url || '').trim()) {
-          await setPrimaryPhoto(c.env, authed.id, authed.email, identityPhoto, 'google');
-          fullUserMeta = { ...fullUserMeta, photo_url: identityPhoto, avatar_url: identityPhoto };
+          .find((record) => record.photo);
+        if (identityPhotoRecord?.photo && !String(fullUserMeta.photo_url || fullUserMeta.avatar_url || '').trim()) {
+          const source = identityPhotoRecord.provider === 'github' ? 'github' : 'google';
+          await setPrimaryPhoto(c.env, authed.id, authed.email, identityPhotoRecord.photo, source);
+          fullUserMeta = { ...fullUserMeta, photo_url: identityPhotoRecord.photo, avatar_url: identityPhotoRecord.photo };
         }
       }
     } catch {
