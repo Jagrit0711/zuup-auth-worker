@@ -11,6 +11,16 @@ export interface Env {
   MERIPEHCHAAN_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  RESEND_API_KEY?: string;
+  AUTH_ALERT_FROM?: string;
+  GOOGLE_WALLET_ISSUER_ID?: string;
+  GOOGLE_WALLET_SA_EMAIL?: string;
+  GOOGLE_WALLET_PRIVATE_KEY?: string;
+  APPLE_PASS_TYPE_ID?: string;
+  APPLE_TEAM_ID?: string;
+  APPLE_SIGNING_CERTIFICATE?: string;
+  APPLE_SIGNING_KEY?: string;
+  APPLE_WWDR_CERTIFICATE?: string;
   GATEWAY_SECRET?: string;
   ADMIN_SECRET?: string;
   ADMIN_EMAIL?: string;

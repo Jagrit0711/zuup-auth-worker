@@ -27,6 +27,14 @@ import {
 } from '../lib/webauthn';
 import { setPrimaryPhoto, resolveUserPhoto, getPublicPhoto } from '../lib/photo';
 import {
+  appleWalletConfigured,
+  createAppleWalletPass,
+  createGoogleWalletSaveUrl,
+  googleWalletConfigured,
+  type WalletMember,
+} from '../lib/wallet';
+import { sendLoginAlert } from '../lib/notifications';
+import {
   renderAccountPage,
   renderAuthPage,
   renderUpdatePasswordPage,
@@ -81,6 +89,10 @@ function extractAllSessionTokens(c: Context<AppEnv>): string[] {
   return tokens;
 }
 
+function extractRefreshToken(c: Context<AppEnv>): string | null {
+  return getCookie(c, '__Secure-zuup_refresh') || null;
+}
+
 async function resolveAuthenticatedUser(
   c: Context<AppEnv>,
 ): Promise<{ id: string; email: string; name: string; user: Record<string, unknown> } | null> {
@@ -112,6 +124,24 @@ async function resolveAuthenticatedUser(
       };
     }
   }
+  const refreshToken = extractRefreshToken(c);
+  if (refreshToken) {
+    try {
+      const { data, error } = await initSupabaseAnon(c.env).auth.refreshSession({ refresh_token: refreshToken });
+      if (!error && data?.session?.access_token && data.user?.id) {
+        await setSSOCookie(c, data.session.access_token, data.session.refresh_token || refreshToken);
+        const meta = (data.user.user_metadata || {}) as Record<string, unknown>;
+        return {
+          id: data.user.id,
+          email: data.user.email || '',
+          name: String(meta.full_name || meta.name || data.user.email || 'Zuup Member'),
+          user: data.user as unknown as Record<string, unknown>,
+        };
+      }
+    } catch {
+      // Expired/revoked refresh tokens fall through to unauthenticated.
+    }
+  }
   return null;
 }
 
@@ -127,6 +157,49 @@ async function signGoogleStatePayload(env: Env, payload: Record<string, string>)
   );
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(raw)));
   return `zgoogle_${raw}.${b64uEncode(sig)}`;
+}
+
+function browserFamily(userAgent: string): string {
+  if (/Edg\//i.test(userAgent)) return 'Edge';
+  if (/Chrome\//i.test(userAgent)) return 'Chrome';
+  if (/Firefox\//i.test(userAgent)) return 'Firefox';
+  if (/Safari\//i.test(userAgent)) return 'Safari';
+  return 'Other';
+}
+
+async function isSuspiciousLogin(c: Context<AppEnv>, email: string): Promise<boolean> {
+  if (!c.env.ZUUP_OAUTH) return false;
+  try {
+    const raw = await c.env.ZUUP_OAUTH.get('auth_recent_logs');
+    const logs = raw ? (JSON.parse(raw) as Array<Record<string, unknown>>) : [];
+    const history = logs.filter(
+      (log) =>
+        String(log.user_email || log.email || '').toLowerCase() === email.toLowerCase() &&
+        log.status === 'success' &&
+        ['password_login', 'google_oauth', 'otp_login', 'passkey_login'].includes(String(log.action || '')),
+    );
+    if (history.length === 0) return false;
+    const ip = c.req.header('cf-connecting-ip') || 'unknown';
+    const ua = c.req.header('user-agent') || '';
+    const knownIps = new Set(history.slice(0, 20).map((log) => String(log.ip_address || log.ip || '')));
+    const knownBrowsers = new Set(
+      history
+        .slice(0, 20)
+        .map((log) => browserFamily(String((log.details as Record<string, unknown> | undefined)?.user_agent || ''))),
+    );
+    return !knownIps.has(ip) || !knownBrowsers.has(browserFamily(ua));
+  } catch {
+    return false;
+  }
+}
+
+async function notifyLogin(c: Context<AppEnv>, input: { email: string; name: string; suspicious: boolean }): Promise<void> {
+  await sendLoginAlert(c.env, {
+    ...input,
+    ip: c.req.header('cf-connecting-ip') || 'Unavailable',
+    country: c.req.header('cf-ipcountry') || 'Unavailable',
+    userAgent: c.req.header('user-agent') || 'Unavailable',
+  });
 }
 
 async function readGoogleState(
@@ -237,7 +310,7 @@ async function handleDirectGoogleCallback(c: Context<AppEnv>, callbackUri: strin
       throw new Error(signInError?.message || 'Supabase ID token sign in failed');
     }
 
-    await setSSOCookie(c, data.session.access_token);
+    await setSSOCookie(c, data.session.access_token, data.session.refresh_token);
     // Sync Google profile photo into the unified avatar store so code.zuup.dev,
     // dash.zuup.dev, validate.zuup.dev and new sites all show one picture.
     try {
@@ -256,6 +329,13 @@ async function handleDirectGoogleCallback(c: Context<AppEnv>, callbackUri: strin
       email: data.user?.email,
       user_id: data.user?.id,
     });
+    if (data.user?.email) {
+      await notifyLogin(c, {
+        email: data.user.email,
+        name: String(data.user.user_metadata?.full_name || data.user.email.split('@')[0]),
+        suspicious: false,
+      });
+    }
 
     const ssoRes = await handleSSORedirect(
       c,
@@ -351,6 +431,13 @@ authRoutes.get('/update-password', (c) => {
   c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
   return c.html(renderUpdatePasswordPage(getSiteKey(c.env)));
 });
+
+// Keep the old central-auth entry points working while the current account
+// console remains the single source of truth for identity and membership.
+authRoutes.get('/profile', (c) => c.redirect('/account#overview'));
+authRoutes.get('/manage', (c) => c.redirect('/account#details'));
+authRoutes.get('/card', (c) => c.redirect('/account#overview'));
+authRoutes.get('/verify-identity', (c) => c.redirect('/account#kyc'));
 
 authRoutes.get('/account', async (c) => {
   const queryToken = c.req.query('token');
@@ -507,6 +594,7 @@ authRoutes.get('/account', async (c) => {
       tickets,
       currentIp: c.req.header('cf-connecting-ip') || 'Edge',
       userAgent: c.req.header('user-agent') || 'Browser',
+      wallets: { google: googleWalletConfigured(c.env), apple: false },
       turnstileSiteKey: getSiteKey(c.env),
     }),
   );
@@ -597,7 +685,7 @@ authRoutes.get('/auth/callback', async (c) => {
       if (exchangeError || !data?.session) {
         throw new Error(exchangeError?.message || 'Failed to exchange auth code');
       }
-      await setSSOCookie(c, data.session.access_token);
+      await setSSOCookie(c, data.session.access_token, data.session.refresh_token);
       const ssoRes = await handleSSORedirect(
         c,
         client_id || undefined,
@@ -715,7 +803,24 @@ authRoutes.post('/api/login', async (c) => {
     return c.json({ error: error?.message || 'Invalid credentials' }, 400);
   }
 
-  await setSSOCookie(c, data.session.access_token);
+  const suspicious = await isSuspiciousLogin(c, email);
+  if (suspicious) {
+    const { error: otpError } = await supabase.auth.signInWithOtp({ email });
+    await recordAuthLog(c, {
+      action: 'password_login',
+      status: otpError ? 'failed' : 'blocked',
+      email,
+      user_id: data.user?.id,
+      site: redirect_to || redirect_uri,
+      client_id,
+      details: { reason: 'step_up_otp', otp_sent: !otpError },
+    });
+    await notifyLogin(c, { email, name: String(data.user?.user_metadata?.full_name || email.split('@')[0]), suspicious: true });
+    if (otpError) return c.json({ error: 'Suspicious sign-in detected and the verification email could not be sent. Try Email OTP.' }, 503);
+    return c.json({ success: true, requires_otp: true, message: 'We sent a one-time code to confirm this new device or location.' });
+  }
+
+  await setSSOCookie(c, data.session.access_token, data.session.refresh_token);
   await resetRateLimit(c, 'rl');
   await recordAuthLog(c, {
     action: 'password_login',
@@ -725,6 +830,7 @@ authRoutes.post('/api/login', async (c) => {
     site: redirect_to || redirect_uri,
     client_id,
   });
+  await notifyLogin(c, { email, name: String(data.user?.user_metadata?.full_name || email.split('@')[0]), suspicious: false });
 
   const responseData = await handleSSORedirect(
     c,
@@ -800,7 +906,7 @@ authRoutes.post('/api/signup', async (c) => {
     });
   }
 
-  await setSSOCookie(c, data.session.access_token);
+  await setSSOCookie(c, data.session.access_token, data.session.refresh_token);
   await resetRateLimit(c, 'rl');
   await recordAuthLog(c, { action: 'signup', status: 'success', email, user_id: data.user?.id, client_id });
   const responseData = await handleSSORedirect(
@@ -1091,7 +1197,7 @@ authRoutes.post('/api/passkey/login/verify', async (c) => {
       throw new Error(otpErr?.message || 'Session exchange failed');
     }
 
-    await setSSOCookie(c, sessionData.session.access_token);
+    await setSSOCookie(c, sessionData.session.access_token, sessionData.session.refresh_token);
     await recordAuthLog(c, {
       action: 'passkey_login',
       status: 'success',
@@ -1124,6 +1230,10 @@ authRoutes.post('/api/login/passkey', async (c) => {
   if (!payload) return c.json({ error: 'Invalid token' }, 401);
 
   await setSSOCookie(c, access_token);
+  if (typeof payload.email === 'string') {
+    await recordAuthLog(c, { action: 'passkey_login', status: 'success', email: payload.email, user_id: String(payload.sub || '') });
+    await notifyLogin(c, { email: payload.email, name: String(payload.name || payload.email.split('@')[0]), suspicious: false });
+  }
   const responseData = await handleSSORedirect(
     c,
     client_id,
@@ -1158,7 +1268,18 @@ authRoutes.post('/api/otp/verify', async (c) => {
   const { data, error } = await supabase.auth.verifyOtp({ email, token, type: 'email' });
   if (error) return c.json({ error: error.message }, 400);
 
-  if (data.session) await setSSOCookie(c, data.session.access_token);
+  if (data.session) {
+    await setSSOCookie(c, data.session.access_token, data.session.refresh_token);
+    await recordAuthLog(c, {
+      action: 'otp_login',
+      status: 'success',
+      email,
+      user_id: data.user?.id,
+      site: redirect_to || redirect_uri,
+      client_id,
+    });
+    await notifyLogin(c, { email, name: String(data.user?.user_metadata?.full_name || email.split('@')[0]), suspicious: false });
+  }
   await resetRateLimit(c, 'rl');
   const responseData = await handleSSORedirect(
     c,
@@ -1299,6 +1420,90 @@ authRoutes.post('/api/kyc/delink', async (c) => {
   if (error) return c.json({ error: error.message }, 400);
   await recordAuthLog(c, { action: 'kyc_delink', status: 'success', email: authed.email, user_id: authed.id });
   return c.json({ success: true });
+});
+
+async function resolveWalletMember(c: Context<AppEnv>, authed: Awaited<ReturnType<typeof resolveAuthenticatedUser>>): Promise<WalletMember> {
+  if (!authed) throw new Error('Authentication required');
+  let meta = (authed.user?.user_metadata || {}) as Record<string, unknown>;
+  let kyc: Record<string, unknown> | null = null;
+  if (c.env.SUPABASE_URL && c.env.SUPABASE_SERVICE_ROLE_KEY) {
+    const admin = initSupabaseAdmin(c.env);
+    try {
+      const { data: freshUser } = await admin.auth.admin.getUserById(authed.id);
+      if (freshUser?.user) meta = (freshUser.user.user_metadata || {}) as Record<string, unknown>;
+    } catch {
+      // The validated session metadata remains a safe fallback.
+    }
+    try {
+      const { data } = await admin
+        .from('kyc_verifications')
+        .select('verified_name, verified_at')
+        .eq('user_id', authed.id)
+        .maybeSingle();
+      if (data) kyc = data as Record<string, unknown>;
+    } catch {
+      // KYC is optional for membership cards.
+    }
+  }
+  const name = String(kyc?.verified_name || meta.full_name || meta.name || authed.name || 'Zuup Member').trim().slice(0, 120);
+  const username = String(meta.username || '').trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+  const profileUrl = username ? `https://people.zuup.dev/${encodeURIComponent(username)}` : 'https://people.zuup.dev';
+  const photoUrl = await resolveUserPhoto(c.env, authed.id, authed.email, meta);
+  const memberId = `ZUP-${authed.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+  return {
+    memberId,
+    name,
+    role: String(meta.staff_title || (authed.email.endsWith('@zuup.dev') ? 'Zuup Team' : 'Member')).slice(0, 60),
+    status: kyc ? 'Identity verified' : 'Active member',
+    memberSince: String(authed.user?.created_at || '').slice(0, 10) || 'Member',
+    profileUrl,
+    ...(photoUrl ? { photoUrl } : {}),
+  };
+}
+
+authRoutes.get('/api/account/wallet/status', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  c.header('Cache-Control', 'no-store');
+  return c.json({ google: googleWalletConfigured(c.env), apple: false, appleConfigured: appleWalletConfigured(c.env) });
+});
+
+authRoutes.get('/api/account/wallet/google', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  if (!googleWalletConfigured(c.env)) {
+    return c.json({ error: 'Google Wallet is not configured for this deployment yet.' }, 503);
+  }
+  try {
+    const member = await resolveWalletMember(c, authed);
+    const url = await createGoogleWalletSaveUrl(c.env, member);
+    await recordAuthLog(c, { action: 'wallet_google_issue', status: 'success', email: authed.email, user_id: authed.id });
+    c.header('Cache-Control', 'no-store');
+    return c.json({ url });
+  } catch (error) {
+    await recordAuthLog(c, { action: 'wallet_google_issue', status: 'failed', email: authed.email, user_id: authed.id });
+    return c.json({ error: error instanceof Error ? error.message : 'Google Wallet could not be prepared' }, 503);
+  }
+});
+
+authRoutes.get('/api/account/wallet/apple', async (c) => {
+  const authed = await resolveAuthenticatedUser(c);
+  if (!authed) return c.json({ error: 'Authentication required' }, 401);
+  if (!appleWalletConfigured(c.env)) {
+    return c.json({ error: 'Apple Wallet signing is not configured for this deployment yet.' }, 503);
+  }
+  try {
+    const pass = await createAppleWalletPass(c.env, await resolveWalletMember(c, authed));
+    return new Response(pass as BodyInit, {
+      headers: {
+        'Content-Type': 'application/vnd.apple.pkpass',
+        'Content-Disposition': 'attachment; filename="zuup-membership.pkpass"',
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : 'Apple Wallet could not be prepared' }, 503);
+  }
 });
 
 authRoutes.post('/api/account/password', async (c) => {

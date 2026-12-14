@@ -144,13 +144,14 @@ export function zuupCookieDomain(c: Context<AppEnv>): string | undefined {
   return undefined;
 }
 
-export async function setSSOCookie(c: Context<AppEnv>, token: string): Promise<void> {
+export async function setSSOCookie(c: Context<AppEnv>, token: string, refreshToken?: string | null): Promise<void> {
   const isHttps = new URL(c.req.url).protocol === 'https:';
   const domain = zuupCookieDomain(c);
   if (domain) {
     // Clear any legacy host-scoped cookie (e.g. auth.zuup.dev) so it doesn't shadow .zuup.dev
     deleteCookie(c, '__Secure-zuup_session', { path: '/', secure: isHttps });
     deleteCookie(c, '__Secure-zuup_fingerprint', { path: '/', secure: isHttps });
+    deleteCookie(c, '__Secure-zuup_refresh', { path: '/', secure: isHttps });
   }
   setCookie(c, '__Secure-zuup_session', token, {
     path: '/',
@@ -158,7 +159,7 @@ export async function setSSOCookie(c: Context<AppEnv>, token: string): Promise<v
     secure: isHttps,
     httpOnly: true,
     sameSite: isHttps ? 'None' : 'Lax',
-    maxAge: 60 * 60 * 24 * 365,
+    maxAge: 60 * 60 * 24 * 15,
   });
   const fingerprint = await generateFingerprint(c);
   setCookie(c, '__Secure-zuup_fingerprint', fingerprint, {
@@ -167,8 +168,18 @@ export async function setSSOCookie(c: Context<AppEnv>, token: string): Promise<v
     secure: isHttps,
     httpOnly: true,
     sameSite: isHttps ? 'None' : 'Lax',
-    maxAge: 60 * 60 * 24 * 365,
+    maxAge: 60 * 60 * 24 * 15,
   });
+  if (refreshToken) {
+    setCookie(c, '__Secure-zuup_refresh', refreshToken, {
+      path: '/',
+      domain,
+      secure: isHttps,
+      httpOnly: true,
+      sameSite: isHttps ? 'None' : 'Lax',
+      maxAge: 60 * 60 * 24 * 15,
+    });
+  }
 }
 
 export function clearSSOCookies(c: Context<AppEnv>): void {
@@ -176,6 +187,7 @@ export function clearSSOCookies(c: Context<AppEnv>): void {
   const domain = zuupCookieDomain(c);
   deleteCookie(c, '__Secure-zuup_session', { path: '/', domain, secure: isHttps });
   deleteCookie(c, '__Secure-zuup_fingerprint', { path: '/', domain, secure: isHttps });
+  deleteCookie(c, '__Secure-zuup_refresh', { path: '/', domain, secure: isHttps });
 }
 
 export function extractBearerOrCookieToken(c: Context<AppEnv>): {
@@ -461,7 +473,10 @@ export async function recordAuthLog(c: Context<AppEnv>, entry: AuthLogEntry): Pr
     ip_address: ip,
     ip,
     country,
-    details: entry.details || {},
+    details: {
+      ...(entry.details || {}),
+      user_agent: (c.req.header('user-agent') || '').slice(0, 300),
+    },
     created_at: new Date().toISOString(),
   };
 

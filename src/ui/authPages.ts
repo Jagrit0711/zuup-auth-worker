@@ -422,6 +422,10 @@ async function handleAuthSubmit(e) {
 
     if (CTX.mode === 'forgot') {
       showAlert('Recovery link sent to ' + email + '. Check your inbox (and spam folder) and click the link to set a new password.', true);
+    } else if (data.requires_otp) {
+      otpSent = true;
+      switchTab('otp');
+      showAlert(data.message || 'We sent a one-time code to confirm this sign-in.', true);
     } else if (activeMethod === 'otp' && !otpSent) {
       otpSent = true;
       switchTab('otp');
@@ -578,6 +582,7 @@ export function renderAccountPage(options: {
   }>;
   currentIp?: string;
   userAgent?: string;
+  wallets?: { google: boolean; apple: boolean };
   turnstileSiteKey: string;
 }): string {
   const {
@@ -589,6 +594,7 @@ export function renderAccountPage(options: {
     tickets = [],
     currentIp = 'Edge',
     userAgent = 'Browser',
+    wallets = { google: false, apple: false },
   } = options;
   const meta = user.userMetadata || {};
   const displayName = String(
@@ -608,6 +614,10 @@ export function renderAccountPage(options: {
   const roleLabel = user.roleLabel || 'Member';
   const staffTitle = user.staffTitle || roleLabel;
   const shortMemberId = `ZUP-${user.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+  const publicUsername = username.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+  const profileUrl = publicUsername ? `https://people.zuup.dev/${encodeURIComponent(publicUsername)}` : 'https://people.zuup.dev';
+  const memberSince = (user.createdAt || '').slice(0, 10) || 'Member';
+  const maskedPhone = phone ? `${phone.slice(0, 3)}••••${phone.slice(-2)}` : 'Not set';
 
   const completedSteps = (mailingAddress ? 1 : 0) + (kyc ? 1 : 0) + (phone ? 1 : 0);
   const progressPct = Math.round((completedSteps / 3) * 100);
@@ -656,6 +666,19 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
   overflow: hidden;
 }
 .id-card.flipping { transform: rotateY(90deg) scale(0.98); }
+.id-card::after { content: ''; position:absolute; inset:0; pointer-events:none; background:linear-gradient(120deg, transparent 18%, rgba(255,255,255,0.08) 42%, transparent 58%); transform:translateX(-120%); transition:transform 700ms var(--ease-out); }
+.id-card:hover::after { transform:translateX(120%); }
+.card-photo { width:72px; height:86px; border-radius:12px; object-fit:cover; border:1px solid rgba(255,61,127,0.5); background:#101018; box-shadow:0 10px 22px rgba(0,0,0,0.35); }
+.wallet-panel { margin-top:14px; padding:14px; border:1px solid rgba(255,255,255,0.11); border-radius:14px; background:linear-gradient(135deg,rgba(255,255,255,0.045),rgba(255,61,127,0.07)); }
+.wallet-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:12px; }
+.wallet-actions .btn { min-height:42px; }
+.wallet-note { margin:8px 0 0; color:var(--muted); font-size:11px; line-height:1.5; }
+.acc-hero { position:relative; overflow:hidden; margin-bottom:22px; padding:24px; border:1px solid rgba(255,255,255,0.12); border-radius:20px; background:linear-gradient(120deg,rgba(255,61,127,0.16),rgba(56,189,248,0.06) 42%,rgba(255,255,255,0.03)); }
+.acc-hero::after { content:''; position:absolute; width:260px; height:260px; right:-90px; top:-130px; border-radius:50%; border:1px solid rgba(255,255,255,0.12); box-shadow:0 0 0 22px rgba(255,255,255,0.02),0 0 0 44px rgba(255,255,255,0.015); }
+.acc-hero-grid { position:relative; z-index:1; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:18px; align-items:end; }
+.acc-hero-kicker { color:#ffb0c9; font:600 10px/1 var(--mono); letter-spacing:.16em; text-transform:uppercase; }
+.acc-hero h1 { max-width:12ch; }
+.acc-hero-status { display:grid; gap:8px; min-width:210px; padding:12px; border:1px solid rgba(255,255,255,.12); border-radius:14px; background:rgba(4,4,8,.32); }
 .acc-panel { display: none; }
 .acc-panel.active { display: block; animation: accFade 180ms var(--ease-out); }
 .acc-panel > .card, .acc-panel .grid-2 > .card, .acc-panel .grid-3 > .card { background: linear-gradient(180deg, rgba(18,18,24,0.92), rgba(10,10,14,0.92)); border-color: rgba(255,255,255,0.11); }
@@ -676,6 +699,9 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
   .acc-command-actions { width: 100%; }
   .acc-command-actions .btn { flex: 1; }
   .acc-metrics { grid-template-columns: 1fr; }
+  .acc-hero-grid { grid-template-columns:1fr; }
+  .acc-hero-status { min-width:0; }
+  .wallet-actions { grid-template-columns:1fr; }
 }
 </style>`;
 
@@ -732,6 +758,20 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
   </aside>
 
   <main class="acc-main">
+    <section class="acc-hero" aria-labelledby="account-hero-title">
+      <div class="acc-hero-grid">
+        <div>
+          <div class="acc-hero-kicker">Your Zuup identity, carried everywhere</div>
+          <h1 id="account-hero-title" style="margin:9px 0 8px;font-size:clamp(28px,4vw,48px);line-height:1.02;letter-spacing:-.05em">One account. Every Zuup door.</h1>
+          <p style="margin:0;max-width:58ch;color:rgba(255,255,255,.72);font-size:14px">Manage your profile, membership card, verification, passkeys, and connected apps without losing your place.</p>
+        </div>
+        <div class="acc-hero-status">
+          <div style="display:flex;justify-content:space-between;gap:12px"><span class="mono" style="font-size:10px;color:var(--muted)">SESSION</span><span class="badge badge-ok" style="font-size:10px;padding:2px 7px">Protected</span></div>
+          <div style="font-size:13px;font-weight:700">15-day continuity</div>
+          <div style="font-size:11px;color:var(--muted)">New devices may ask for an email code.</div>
+        </div>
+      </div>
+    </section>
     <header class="acc-commandbar">
       <div>
         <div class="eyebrow">Personal identity console · ${escapeHtml(shortMemberId)}</div>
@@ -781,12 +821,17 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
 
             <div id="id-card-front">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:16px">
-                <div style="min-width:0">
-                  <div style="font-size:22px;font-weight:800;letter-spacing:-0.025em;margin-bottom:4px">${escapeHtml(displayName)}</div>
-                  <div class="mono" style="font-size:12px;color:var(--muted);margin-bottom:10px">@${escapeHtml(username)} · ${escapeHtml(user.email)}</div>
+                <div style="display:flex;align-items:center;gap:12px;min-width:0">
+                  ${photoUrl
+                    ? `<img class="card-photo" src="${escapeHtml(photoUrl)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'" />`
+                    : `<div class="card-photo" style="display:grid;place-items:center;color:#ff8ab3;font-size:28px;font-weight:800">${escapeHtml(avatarFallback)}</div>`}
+                  <div style="min-width:0">
+                  <div style="font-size:22px;font-weight:800;letter-spacing:-0.025em;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayName)}</div>
+                  <div class="mono" style="font-size:12px;color:var(--muted);margin-bottom:10px">@${escapeHtml(username)} · Zuup member</div>
                   <div style="display:flex;flex-wrap:wrap;gap:6px">
                     <span class="badge" style="font-size:11px">${escapeHtml(staffTitle)}</span>
                     <span class="badge badge-info" style="font-size:11px">${passkeys.length} Passkey${passkeys.length === 1 ? '' : 's'}</span>
+                  </div>
                   </div>
                 </div>
                 <div style="background:#fff;padding:6px;border-radius:10px;width:88px;height:88px;display:grid;place-items:center;flex-shrink:0">
@@ -803,8 +848,8 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
                   <div class="mono" style="font-size:12px;margin-top:2px">${kyc ? escapeHtml(String(kyc.masked_aadhaar || 'Verified')) : 'Pending'}</div>
                 </div>
                 <div>
-                  <div class="mono" style="font-size:10px;color:var(--muted)">CURRENT IP</div>
-                  <div class="mono" style="font-size:12px;margin-top:2px">${escapeHtml(currentIp)}</div>
+                  <div class="mono" style="font-size:10px;color:var(--muted)">SESSION</div>
+                  <div class="mono" style="font-size:12px;margin-top:2px;color:#86efac">PROTECTED</div>
                 </div>
               </div>
             </div>
@@ -821,7 +866,7 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
                 </div>
                 <div style="padding:10px;border-radius:8px;background:rgba(5,5,5,0.65);border:1px solid var(--border)">
                   <div class="mono" style="font-size:10px;color:var(--muted)">PHONE</div>
-                  <div class="mono" style="margin-top:3px">${escapeHtml(phone || 'Not set')}</div>
+                  <div class="mono" style="margin-top:3px">${escapeHtml(maskedPhone)}</div>
                 </div>
                 <div style="padding:10px;border-radius:8px;background:rgba(5,5,5,0.65);border:1px solid var(--border)">
                   <div class="mono" style="font-size:10px;color:var(--muted)">PROVIDERS</div>
@@ -829,8 +874,8 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
                 </div>
               </div>
               <div style="margin-top:12px;padding:10px;border-radius:8px;background:rgba(5,5,5,0.65);border:1px solid var(--border);font-size:12px">
-                <div class="mono" style="font-size:10px;color:var(--muted)">MAILING ADDRESS</div>
-                <div style="margin-top:3px">${escapeHtml(mailingAddress || String(kyc?.address || 'Not provided yet'))}</div>
+                <div class="mono" style="font-size:10px;color:var(--muted)">PRIVACY NOTE</div>
+                <div style="margin-top:3px;color:var(--muted)">Contact details and full address stay in your private account settings.</div>
               </div>
             </div>
           </div>
@@ -872,6 +917,22 @@ body { background: #07070b; background-image: radial-gradient(900px 520px at 82%
           <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="btn btn-secondary" style="font-size:12px;padding:7px 12px" onclick="switchAccSection('security')">Manage Passkeys (${passkeys.length})</button>
             <button type="button" class="btn btn-secondary" style="font-size:12px;padding:7px 12px" onclick="switchAccSection('support')">Need Help?</button>
+          </div>
+          <div class="wallet-panel">
+            <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+              <div>
+                <div style="font-size:14px;font-weight:750">Carry your membership card</div>
+                <div style="font-size:12px;color:var(--muted);margin-top:3px">Save a privacy-safe version to your phone or wallet.</div>
+              </div>
+              <span class="badge badge-info" style="font-size:10px;padding:2px 7px">${kyc ? 'Verified' : 'Active'}</span>
+            </div>
+            <div class="wallet-actions">
+              <button type="button" class="btn btn-secondary" onclick="downloadMembershipCard()">Download card</button>
+              <button type="button" class="btn ${wallets.google ? 'btn-primary' : 'btn-secondary'}" ${wallets.google ? '' : 'disabled title="Google Wallet is being configured"'} onclick="addToGoogleWallet()">${wallets.google ? 'Google Wallet' : 'Google Wallet · setup'}</button>
+              <button type="button" class="btn btn-secondary" ${wallets.apple ? '' : 'disabled title="Apple Wallet signing is being configured"'} onclick="addToAppleWallet()">${wallets.apple ? 'Apple Wallet' : 'Apple Wallet · setup'}</button>
+              <button type="button" class="btn btn-secondary" onclick="copyAccText(${JSON.stringify(profileUrl)}, 'Profile link copied')">Copy profile link</button>
+            </div>
+            <p class="wallet-note">Wallet passes are issued from your authenticated account. Zuup never accepts card identity fields from the browser.</p>
           </div>
         </div>
       </div>
@@ -1305,6 +1366,45 @@ function accMsg(msg, ok) {
 function copyAccText(txt, label) {
   navigator.clipboard.writeText(txt).then(() => accMsg(label || 'Copied', true)).catch(() => accMsg('Copy failed', false));
 }
+function downloadMembershipCard() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1200; canvas.height = 760;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return accMsg('Card download is not available in this browser.', false);
+  const bg = ctx.createLinearGradient(0, 0, 1200, 760);
+  bg.addColorStop(0, '#14111f'); bg.addColorStop(0.55, '#0b0b12'); bg.addColorStop(1, '#270f20');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, 1200, 760);
+  ctx.fillStyle = 'rgba(255,61,127,.18)'; ctx.beginPath(); ctx.arc(1060, 80, 300, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,61,127,.55)'; ctx.lineWidth = 3; ctx.strokeRect(24, 24, 1152, 712);
+  ctx.fillStyle = '#fff'; ctx.font = '700 42px Inter, sans-serif'; ctx.fillText('Zuup', 62, 86);
+  ctx.fillStyle = '#ff8ab3'; ctx.font = '600 19px JetBrains Mono, monospace'; ctx.fillText('MEMBERSHIP CARD', 64, 125);
+  ctx.fillStyle = '#fff'; ctx.font = '800 54px Inter, sans-serif'; ctx.fillText(${JSON.stringify(displayName)}.slice(0, 24), 64, 300);
+  ctx.fillStyle = '#a1a1aa'; ctx.font = '22px JetBrains Mono, monospace'; ctx.fillText(${JSON.stringify(shortMemberId)}, 66, 348);
+  ctx.fillStyle = '#ff8ab3'; ctx.font = '600 22px Inter, sans-serif'; ctx.fillText(${JSON.stringify(staffTitle)}, 66, 410);
+  ctx.fillStyle = '#a1a1aa'; ctx.font = '18px Inter, sans-serif'; ctx.fillText('Member since ' + ${JSON.stringify(memberSince)}, 66, 468);
+  ctx.fillStyle = '#86efac'; ctx.fillText(${JSON.stringify(kyc ? 'Identity verified' : 'Active Zuup member')}, 66, 510);
+  ctx.fillStyle = '#fff'; ctx.font = '700 26px JetBrains Mono, monospace'; ctx.fillText('people.zuup.dev', 66, 676);
+  const link = document.createElement('a'); link.download = ${JSON.stringify(`zuup-${shortMemberId.toLowerCase()}.png`)}; link.href = canvas.toDataURL('image/png'); link.click();
+  accMsg('Membership card downloaded.', true);
+}
+async function addToGoogleWallet() {
+  const btn = [...document.querySelectorAll('.wallet-actions button')].find((b) => b.textContent.includes('Google Wallet'));
+  if (btn && btn.disabled) return accMsg('Google Wallet is still being configured for this deployment.', false);
+  if (btn) { btn.disabled = true; btn.textContent = 'Preparing…'; }
+  try {
+    const res = await fetch('/api/account/wallet/google', { credentials: 'same-origin', cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok || !data.url) throw new Error(data.error || 'Google Wallet could not be prepared');
+    window.open(data.url, '_blank', 'noopener,noreferrer');
+    accMsg('Google Wallet is ready. Finish saving it in the Google window.', true);
+  } catch (e) { accMsg(e.message || 'Google Wallet could not be prepared.', false); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = 'Google Wallet'; } }
+}
+async function addToAppleWallet() {
+  const res = await fetch('/api/account/wallet/apple', { credentials: 'same-origin', cache: 'no-store' });
+  if (!res.ok) { const data = await res.json().catch(() => ({})); return accMsg(data.error || 'Apple Wallet is not configured yet.', false); }
+  const blob = await res.blob(); const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'zuup-membership.pkpass'; link.click(); URL.revokeObjectURL(link.href);
+}
 function switchAccSection(id) {
   document.querySelectorAll('.acc-panel').forEach((p) => p.classList.remove('active'));
   document.querySelectorAll('.acc-nav-btn').forEach((b) => b.classList.remove('active'));
@@ -1357,7 +1457,7 @@ function toggleIdCardSide() {
 window.addEventListener('DOMContentLoaded', () => {
   const canvas = document.getElementById('member-qr-canvas');
   if (canvas && window.QRCode) {
-    window.QRCode.toCanvas(canvas, 'https://auth.zuup.dev/account?member=' + encodeURIComponent(${JSON.stringify(shortMemberId)}), {
+    window.QRCode.toCanvas(canvas, ${JSON.stringify(profileUrl)}, {
       width: 76,
       margin: 1,
       color: { dark: '#050505', light: '#ffffff' }
@@ -1600,6 +1700,7 @@ async function startDirectKyc() {
       name: displayName,
       role: user.role || 'member',
       isStaff: Boolean(user.isStaff),
+      photoUrl: photoUrl || null,
     },
   });
 }
